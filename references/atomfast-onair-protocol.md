@@ -58,17 +58,12 @@ hardware revision, software revision, имя изготовителя.
 | 11 | 1 | int8 | `valBattery` | % заряда батареи |
 | 12 | 1 | int8 | `valTemperature` | температура °C (signed) |
 
-**Особенность Java-кода**: `ByteBuffer.wrap` по умолчанию BIG-endian, но
-автор делает ручной reverse:
-```java
-byte[] tmp = {0, 0, 0, 0};
-for (int k = 0; k < 4; k++) tmp[k] = data[8 - k];
-bb = ByteBuffer.wrap(tmp);
-val_intensity = bb.getFloat();
-```
-→ это эквивалентно прямому чтению float32 LE из `data[5..8]`. В С++ на
-ESP можно делать просто `memcpy(&val_intensity, data + 5, 4)` —
-архитектура ESP32 уже little-endian.
+**Порядок байт.** Мощность дозы передаётся как float32 little-endian в байтах
+5..8. `ByteBuffer` в Java по умолчанию big-endian, поэтому там байты
+переставляют; на ESP32 достаточно `memcpy(&val_intensity, data + 5, 4)`.
+Исходное приложение — [`Am6er/atomswift`](https://github.com/Am6er/atomswift),
+автор — [Am6er](https://github.com/Am6er).
+
 
 ## 4. Worked example (live ESP32, 2026-06-12)
 
@@ -141,26 +136,8 @@ def parse_atomfast_payload(data: bytes) -> dict | None:
     }
 ```
 
-## 7. Что ещё в Am6er-репо (для дальнейшего изучения)
+## 7. Кросс-ссылки
 
-- `AtomDeviceNRF.java` — основной парсер + measure-mode (стартовая доза,
-  накопление импульсов, error confidence interval)
-- `Constants.java` — типы устройств (`DEV_UNKNOWN`, `DEV_NRF`, …)
-- `AtomSpectraDevice.java` — спектрометрический режим (AtomSpectra,
-  отдельный продукт)
-- `CompactNotifications.java` — формат компактных notify (≠ measurement)
-- `NRF.java` — обёртка над Nordic BLE Library (no.nordicsemi.android.ble)
-
-Связь с этим скиллом: для других AtomFast-моделей (Plus, Spectra) можно
-адаптировать парсер, взяв соответствующий `AtomDevice*.java`. Service UUID
-тот же (`63462a4a-...`), characteristic UUID может различаться.
-
-## 8. Кросс-ссылки
-
-- Подробный разбор исходников приложения (с разрешения автора; фокус на тестере, не на шлюзе):
-  [`atomfast-tester`](../../atomfast-tester/) — там полная история
-  переходов состояний, persistent storage, archive-format (28 байт)
-  и анти-claim-блок про предыдущий misread (теперь снят).
 - Прошивка-шлюз: [`firmware/atomfast_gateway.yaml`](../firmware/atomfast_gateway.yaml).
 - BLE-помощник для дампа GATT-таблицы любого прибора:
   [`firmware/include/gatt_dump.h`](../firmware/include/gatt_dump.h)

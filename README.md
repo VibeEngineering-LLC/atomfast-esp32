@@ -6,6 +6,10 @@
 > **Неофициальный проект.** Не связан с компанией КБ Радар и не одобрен, не спонсирован ею.
 > AtomFast — обозначение его владельца; используется только для указания совместимости.
 
+> **Not a measuring instrument.** This software and devices built with it are not a verified (legally calibrated) measuring instrument. Readings are for information only and are not grounds for official compliance conclusions.
+>
+> **Не средство измерений.** Это программное обеспечение и устройства на его основе не являются средством измерений, прошедшим поверку. Показания носят справочный характер и не служат основанием для официальных заключений о соответствии нормативам.
+
 BLE-шлюз для дозиметра **AtomFast** на ESP32. Подключается к прибору по
 Bluetooth Low Energy, парсит фирменный 13-байт on-air протокол и публикует
 живые показания в Web UI ESPHome (**7 графиков в S3 baseline / 6 в классической
@@ -54,7 +58,7 @@ firmware/
 |---|---|---|---|
 | **`esp32-s3-devkitc/atomfast_gateway_s3.yaml`** ⭐ | **ESP32-S3-DevKitC-1 N16R8** (16 MB Flash + 8 MB embedded octal PSRAM, разъём **U.FL/IPEX** для внешней антенны, USB-C) | **esp-idf + Bluedroid** | **Рекомендованный baseline.** Текущая основная конфигурация. Копия `esphome/bluetooth-proxies` upstream, адаптированная под AtomFast: без `bluetooth_proxy:`, с `web_server.log: true` (PSRAM 8 МБ — запас heap есть), switch Народмона `ALWAYS_OFF`. **Wi-Fi + Bluetooth стабильны** — подтверждено **приборным прогоном на самом AtomFast** (2026-06-25): ≈ 96 ч (≈ 4 суток) непрерывно, 0 ребутов, BLE-сессии многочасовые, `web_server` без `json:111` при `log:true`. INC-09/12 на S3 не воспроизводятся. Лог: [`references/run-logs/atomfast-s3-soak-2026-06-25.md`](references/run-logs/atomfast-s3-soak-2026-06-25.md). |
 | **`esp32-classic/atomfast_gateway.yaml`** | ESP32-DevKitC v4 (WROOM-32, 4 MB flash, без PSRAM) | **arduino + Bluedroid** | **Архивная сборка** для старых плат, которые уже есть на руках. Прошла многочасовые прогоны на arduino без регрессий, но на esp-idf нестабильна — **классический DevKitC + esp-idf не использовать**. На новую установку лучше брать S3 N16R8. |
-| **`esp32-c3-supermini/atomfast_gateway_c3.yaml`** | **ESP32-C3 SuperMini** (4 MB Flash, 400 КБ SRAM, **без PSRAM**, ≈ 22×18 мм, ~150 ₽) | **arduino + NimBLE** | **Mini-baseline.** Compile PASS, **smoke у клиента pending**. Flash занят на **92.3 %** (1.69 МБ из 1.83 МБ) — узкий запас 142 KB на дальнейший рост Web UI. `web_server.log: false` (без PSRAM иначе OOM), `scan_parameters: 1024/16` (duty 1.5 % — single-band coex), без `sg_re`/`raw_atomfast`, без `bluetooth_proxy`. Для носимых / mini-шлюзов где габариты критичнее запаса памяти. |
+| **`esp32-c3-supermini/atomfast_gateway_c3.yaml`** | **ESP32-C3 SuperMini** (4 MB Flash, 400 КБ SRAM, **без PSRAM**, ≈ 22×18 мм, ~150 ₽) | **arduino + NimBLE** | **Mini-baseline.** Compile PASS, **на плате не проверено**. Flash занят на **92.3 %** (1.69 МБ из 1.83 МБ) — узкий запас 142 KB на дальнейший рост Web UI. `web_server.log: false` (без PSRAM иначе OOM), `scan_parameters: 1024/16` (duty 1.5 % — single-band coex), без `sg_re`/`raw_atomfast`, без `bluetooth_proxy`. Для носимых / mini-шлюзов где габариты критичнее запаса памяти. |
 
 **Рекомендация: `esp32-s3-devkitc/atomfast_gateway_s3.yaml` на ESP32-S3-DevKitC-1 N16R8.** Стабильная, актуальная, с запасом по памяти и внешней антенной.
 

@@ -23,7 +23,7 @@ Android-исходник, см. `atomfast-onair-protocol.md`). Оба от то�
 | Conn interval / latency / supervision | **НЕ задаются** (дефолты bleak/ОС) | — |
 | Scan interval / window | **НЕ задаются** (дефолты bleak/ОС) | — |
 
-### Важно для нашей задачи #98 (rsn 0x08 supervision timeout)
+### Важно для нашей задачи (rsn 0x08 supervision timeout)
 Репо **НЕ даёт прямого решения** по conn-параметрам: bleak использует дефолты ОС,
 conn interval / supervision timeout не экспонируются. Единственный явный параметр
 установления связи — `timeout=60.0` (сколько ждать connect). Стратегия стабильности
@@ -75,7 +75,6 @@ conn interval / supervision timeout не экспонируются. Единс�
 - Период: раз в 5 минут (агрегация 60×5 с).
 - (AtomSwift-grafana.py доп. шлёт в InfluxDB line-protocol `DOSERATE,MODEL="AtomSwift" value=...`
   на `:8086/write?db=mon` — для нас не актуально.)
-- Авторитет протокола Народмона — скилл `narodmon-iot`, не дублируем.
 
 ## Что взять / не взять для нашей прошивки
 
@@ -84,9 +83,9 @@ conn interval / supervision timeout не экспонируются. Единс�
 - ✅ Notify char `70bc767e-...` — совпадает с нашим (ATOMTAG_MEASUREMENT).
 - ⚠️ Connect timeout 60 с — концептуально (ESPHome ble_client управляет этим иначе).
 - ❌ Conn-параметры (interval/supervision) для фикса rsn 0x08 — в репо ИХ НЕТ.
-  Решение #98 этот источник не даёт; остаётся scan-duty / external_component путь.
+  Решения этот источник не даёт; остаётся scan-duty / external_component путь.
 
-## Файлы upstream (клон в audit/_drafts/AtomFast-KBRadar-py)
+## Файлы upstream
 
 | Файл | Что |
 |---|---|

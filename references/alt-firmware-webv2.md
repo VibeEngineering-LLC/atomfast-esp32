@@ -1,6 +1,5 @@
 # atomfast-esp32 — Альтернативная прошивка `v0.7.12-webv2-alt` (полное тело)
 
-Извлечено из `SKILL.md` при lean-рефакторе #CTX-4 (2026-07-11), провенанс verbatim.
 
 Параллельная к `v0.7.12` ветка с **`web_server: version: 2`** + кастомные
 `www/custom.css` (461 B) и `www/custom.js` (149 строк) поверх gzip-bundle.
