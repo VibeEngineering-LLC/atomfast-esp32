@@ -1,5 +1,11 @@
 # AtomFast → ESP32 → Web UI
 
+> **Unofficial project.** Not affiliated with, endorsed, sponsored or approved by KB Radar.
+> AtomFast is a designation of its owner; used here only to identify compatibility.
+>
+> **Неофициальный проект.** Не связан с компанией КБ Радар и не одобрен, не спонсирован ею.
+> AtomFast — обозначение его владельца; используется только для указания совместимости.
+
 BLE-шлюз для дозиметра **AtomFast** на ESP32. Подключается к прибору по
 Bluetooth Low Energy, парсит фирменный 13-байт on-air протокол и публикует
 живые показания в Web UI ESPHome (**7 графиков в S3 baseline / 6 в классической
