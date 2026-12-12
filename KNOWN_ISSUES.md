@@ -13,7 +13,7 @@
 | Плата | Чип | Flash | PSRAM | Антенна | YAML | Заметки |
 |---|---|---|---|---|---|---|
 | **ESP32-S3-DevKitC-1 N16R8** ⭐ | ESP32-S3 dual-core 240 MHz | 16 MB | 8 MB embedded octal | PCB + **U.FL/IPEX** | `esp32-s3-devkitc/atomfast_gateway_s3.yaml` (esp-idf baseline) | **Рекомендованная плата.** Стабильна на esp-idf, PSRAM решает `json:111`, U.FL позволяет внешнюю антенну (важно если AtomFast >5 м или за стеной). USB-C. ✅ **Приборный прогон на AtomFast (2026-06-25): ≈ 96 ч / 0 ребутов**, BLE-сессии многочасовые — лог в [README → run-logs](README.md#итог-что-выбрать). |
-| **ESP32-C3 SuperMini** | ESP32-C3 single-core RISC-V 160 MHz | 4 MB | — | `esp32-c3-supermini/atomfast_gateway_c3.yaml` (arduino + NimBLE) | ✅ **Проверено пользователем** (v0.9.1, 2026-06-20): WiFi + Web UI + BLE-коннект к AtomFast подтверждены. Compile с v0.9.0-c3 (2026-06-19). Flash занят на **92.3 %** (1.69 МБ из 1.83 МБ) — узкий запас 142 KB на рост Web UI. Mini-форм-фактор ≈ 22×18 мм. Single-band 2.4 ГГц coex настроен через `scan_parameters: 1024/16` (duty 1.5 %). **Не пытаться** прошить S3 YAML на C3 — INC-C3-001. |
+| **ESP32-C3 SuperMini** | ESP32-C3 single-core RISC-V 160 MHz | 4 MB | — | `esp32-c3-supermini/atomfast_gateway_c3.yaml` (arduino + NimBLE) | ✅ **Проверено пользователем** (v0.9.1, 2026-06-20): WiFi + Web UI + BLE-коннект к AtomFast подтверждены. YAML после этого менялся (2026-06-21, 2026-06-25), записей о проверке изменённой версии нет. Compile с v0.9.0-c3 (2026-06-19). Flash занят на **92.3 %** (1.69 МБ из 1.83 МБ) — узкий запас 142 KB на рост Web UI. Mini-форм-фактор ≈ 22×18 мм. Single-band 2.4 ГГц coex настроен через `scan_parameters: 1024/16` (duty 1.5 %). **Не пытаться** прошить S3 YAML на C3 — INC-C3-001. |
 | **ESP32-WROVER-DEV** | ESP32 classic dual-core 240 MHz | 4 MB | 4/8 MB SPI | PCB | `esp32-classic/atomfast_gateway.yaml` (**только arduino**) | ✅ **Проверено пользователем (2026-06-20)**: собирается и работает. Debug Log не виден — это by design (`log: false` в classic YAML для плат без octal PSRAM). WROVER-DEV имеет SPI PSRAM — можно безопасно включить `web_server: log: true` вручную (OOM маловероятен). Камера OV5660 на плате **не мешает** BLE/WiFi (радиотракт не зависит от GPIO камеры). |
 | **ESP32-DevKitC v4 (WROOM-32)** | ESP32 classic dual-core 240 MHz | 4 MB | — | PCB | `esp32-classic/atomfast_gateway.yaml` (**только arduino**) | ⚠ Архивная сборка. arduino-стек стабилен, **esp-idf на этой плате — НЕТ** (см. INC-09/12 в README). Брать только если плата уже в руках. |
 
@@ -53,7 +53,7 @@
 - **Дата:** 2026-06-19
 - **Скилл:** atomfast-esp32 (и radex-esp32 — симптом тот же)
 - **Severity:** блокирует прошивку
-- **Статус:** ✅ **Решено в v0.9.0-c3** — отдельный YAML `esp32-c3-supermini/atomfast_gateway_c3.yaml` под 4 MB Flash + NimBLE. Compile PASS, smoke у клиента pending.
+- **Статус:** ✅ **Решено в v0.9.0-c3** — отдельный YAML `esp32-c3-supermini/atomfast_gateway_c3.yaml` под 4 MB Flash + NimBLE. Compile PASS; проверено пользователем на v0.9.1 (2026-06-20).
 
 **Симптом.** При попытке `esphome run --device COMx esp32-s3-devkitc/atomfast_gateway_s3.yaml` (или другой YAML с разметкой на 16 MB Flash) на плату **ESP32-C3 SuperMini** в логе появляется:
 

@@ -174,7 +174,7 @@ esp32_ble_tracker:
   компиляция упрётся в "App too large". Кастомный partition CSV
   (см. комментарий в YAML под `esphome:` блоком) — на будущий step2 если
   понадобится. Сейчас работает на дефолтном `min_spiffs.csv`.
-- **На плате не проверено**. Smoke-тест на C3 SuperMini ещё не
+- **На дату записи (2026-06-19) на плате не проверено** (проверка пользователя 2026-06-20 — в `KNOWN_ISSUES.md`). Smoke-тест на C3 SuperMini тогда ещё не был
   выполнен (репортить через [issues](https://github.com/VibeEngineering-LLC/atomfast-esp32/issues)).
 
 **Раскладка `firmware/` (с этой ревизии):**

@@ -81,9 +81,9 @@
 
 > **`atomfast_gateway_s3.yaml` на классической DevKitC НЕ работает** — там нет PSRAM, нет S3-чипа, активная esp-idf coex-подсистема ломает реконнекты. Не пробуй кросс-комбинацию: каждый YAML строго под свою плату.
 
-#### Вариант 3 — ESP32-C3 SuperMini (mini-baseline, smoke pending)
+#### Вариант 3 — ESP32-C3 SuperMini (mini-baseline)
 
-Микро-плата на чипе **ESP32-C3** (один RISC-V @ 160 МГц) в форм-факторе ≈ 22×18 мм. **Compile PASS, на плате не проверено.** Подходит для носимых / mini-шлюзов где габариты критичнее запаса памяти.
+Микро-плата на чипе **ESP32-C3** (один RISC-V @ 160 МГц) в форм-факторе ≈ 22×18 мм. **Compile PASS; проверено пользователем на v0.9.1** (2026-06-20): WiFi, Web UI, BLE-подключение. Записей о проверке более поздних правок YAML на плате нет. Подходит для носимых / mini-шлюзов где габариты критичнее запаса памяти.
 
 - Чип: **ESP32-C3** (одноядерный RISC-V @ 160 МГц, BLE 5.0, **только NimBLE**-стек).
 - Flash: **4 МБ** (partition `min_spiffs.csv`, OTA-зона ≈ 1.9 МБ).
@@ -282,7 +282,7 @@ ls -F
 # esp32-s3-devkitc/               ← ESP32-S3-DevKitC-1 N16R8 (esp-idf):
 #   atomfast_gateway_s3.yaml          — рекомендуемый baseline ⭐
 # esp32-c3-supermini/             ← ESP32-C3 SuperMini (arduino+NimBLE):
-#   atomfast_gateway_c3.yaml          — mini-baseline (compile PASS, smoke pending)
+#   atomfast_gateway_c3.yaml          — mini-baseline (compile PASS; v0.9.1 проверен пользователем)
 # secrets.example.yaml            ← общий шаблон секретов на все 3 платы
 # CHANGELOG.md                    ← история версий
 # archive/                        ← старые версии для отката
@@ -470,8 +470,8 @@ https://github.com/VibeEngineering-LLC/atomfast-esp32 (папка atomfast-esp32
      прошивка esp32-classic/atomfast_gateway.yaml (arduino-baseline; archive, только если плата
      уже есть на руках — с esp-idf нестабильна);
    - ESP32-C3 SuperMini (мини-плата ≈ 22×18 мм, один USB-C, без PSRAM) →
-     прошивка esp32-c3-supermini/atomfast_gateway_c3.yaml (arduino+NimBLE; compile PASS,
-     на плате не проверено; Flash 92.3% — узкий запас на рост Web UI).
+     прошивка esp32-c3-supermini/atomfast_gateway_c3.yaml (arduino+NimBLE; compile PASS; v0.9.1
+     проверен пользователем 2026-06-20, более поздние правки YAML — нет; Flash 92.3% — узкий запас на рост Web UI).
    Запомни выбор и используй везде дальше. Если оператор не уверен — рекомендуй S3 N16R8.
 
 2. Проверь, что репо уже клонирован (cwd — папка firmware/). Если нет — клонируй:
