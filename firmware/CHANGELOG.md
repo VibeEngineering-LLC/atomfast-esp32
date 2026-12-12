@@ -827,7 +827,6 @@ notify прибор шлёт другой формат. Все sensor'ы пуб�
 
 **Изменения:**
 - `esp32_ble_tracker.scan_parameters: interval: 600ms, window: 600ms, active: true`.
-- Параметр взят из decompiled Java-приложения (`retry_delay = 600`).
 - Логи `[D][ble_client_base]` использовались для discovery service UUID.
 
 **Известные проблемы:**

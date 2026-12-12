@@ -2,7 +2,7 @@
 
 Новая основа шлюза, не обновление ESPHome-линии (`v0.9.x-s3` и ранее): код переписан на ESP-IDF 5.4, Web UI создан заново. ESPHome-линия остаётся в репозитории отдельно и не затрагивается. Релизы: [v0.1.0-e16g](https://github.com/VibeEngineering-LLC/atomfast-esp32/releases/tag/v0.1.0-e16g), [v0.1.0-e16h](https://github.com/VibeEngineering-LLC/atomfast-esp32/releases/tag/v0.1.0-e16h), [v0.1.0-e16j](https://github.com/VibeEngineering-LLC/atomfast-esp32/releases/tag/v0.1.0-e16j); контрольные суммы — [`version-history.md`](version-history.md). Шьётся прошивальщиком 0.7.3 и новее ([v0.7.3](https://github.com/VibeEngineering-LLC/atomspectra-waterfall-esp32-flasher/releases/tag/v0.7.3)): проект «AtomFast Gateway, ESP-IDF» в прежних версиях отсутствует.
 
-Протокол прибора (13 байт, GATT) тот же: [`atomfast-onair-protocol.md`](atomfast-onair-protocol.md), официальный конспект — [`atomservice-ble-official-doc.md`](atomservice-ble-official-doc.md).
+Протокол прибора (13 байт, GATT) тот же: [`atomfast-onair-protocol.md`](atomfast-onair-protocol.md).
 
 ## 1. Архитектура
 

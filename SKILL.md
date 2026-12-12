@@ -149,4 +149,3 @@ Hard rules PR — см. SAFETY-CORE (никаких реальных секре�
 | [`references/version-history.md`](references/version-history.md) | История версий + Народмон-выгрузка |
 | [`references/alt-firmware-webv2.md`](references/alt-firmware-webv2.md) | Альтернативный Web UI v2 (webv2-alt) |
 | [`references/esp-idf-gateway-0.1.0.md`](references/esp-idf-gateway-0.1.0.md) | ESP-IDF линия 0.1.0-e16*: архитектура, push-канал, находка Wi-Fi/BLE, методика, схема приёмника |
-| [`references/atomservice-ble-official-doc.md`](references/atomservice-ble-official-doc.md) | Официальная документация AtomService BLE (конспект): флаги, доп. характеристика, формулы |

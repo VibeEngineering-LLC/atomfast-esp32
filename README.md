@@ -68,7 +68,7 @@ firmware/
 - Готовые образы: [v0.1.0-e16g](https://github.com/VibeEngineering-LLC/atomfast-esp32/releases/tag/v0.1.0-e16g), [v0.1.0-e16h](https://github.com/VibeEngineering-LLC/atomfast-esp32/releases/tag/v0.1.0-e16h), [v0.1.0-e16j](https://github.com/VibeEngineering-LLC/atomfast-esp32/releases/tag/v0.1.0-e16j) (в релизах есть `SHA256SUMS.txt`).
 - Шьётся прошивальщиком версии **0.7.3 и новее**: [v0.7.3](https://github.com/VibeEngineering-LLC/atomspectra-waterfall-esp32-flasher/releases/tag/v0.7.3).
 - **Web UI открывается без пароля** и данные идут без шифрования: держите плату только в доверенной домашней сети.
-- Описание, ограничения и методика проверки: [`references/esp-idf-gateway-0.1.0.md`](references/esp-idf-gateway-0.1.0.md); версии и контрольные суммы: [`references/version-history.md`](references/version-history.md); официальный протокол изготовителя (конспект): [`references/atomservice-ble-official-doc.md`](references/atomservice-ble-official-doc.md).
+- Описание, ограничения и методика проверки: [`references/esp-idf-gateway-0.1.0.md`](references/esp-idf-gateway-0.1.0.md); версии и контрольные суммы: [`references/version-history.md`](references/version-history.md).
 
 ### База данных PostgreSQL: пошаговая инструкция
 
