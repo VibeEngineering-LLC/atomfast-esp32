@@ -85,7 +85,7 @@
 
 ## 05 · Минимальный комплект переноса raw
 
-Воспроизводимый синтетический пример к двум строкам design.md. Для незакреплённых имён приняты локальные обозначения примера. initial означает первичную запись, time — уточнение даты. Список единиц соответствует порядку каналов. Для совместимости обмена ещё требуется закрепить эти обозначения и представление словарей. Ниже три файла в текстовой записи.
+Воспроизводимый синтетический пример к двум строкам design.md. Обозначения заданы в [профиле переноса](af08-transfer.md). initial означает первичную запись, time — уточнение даты. Список единиц соответствует порядку каналов. Для совместимости обмена ещё требуется закрепить эти обозначения и представление словарей. Ниже три файла в текстовой записи.
 
 **raw.csv** в UTF-8 без BOM, включая CRLF после каждой из трёх строк.
 
@@ -132,7 +132,8 @@ version,instance,stream,seq,revision,boot,mono_us,utc_us,time_quality,source,kin
         "cps",
         "battery_pct",
         "temp_c"
-      ]
+      ],
+      "input_stream": null
     }
   ],
   "entries": [
@@ -174,7 +175,56 @@ version,instance,stream,seq,revision,boot,mono_us,utc_us,time_quality,source,kin
       "length": "26",
       "sha256": "2572255817fae2d03bdb6f7dddd9a6743c30c358b553143ce03db5d8e3642523"
     }
-  ]
+  ],
+  "configs": [
+    {
+      "instance": "000000000000000000000000000000000000000000000001",
+      "type": "config",
+      "id": "3",
+      "revision": "1",
+      "stream": "3",
+      "unit_profile": "metric",
+      "period_ms": "2000",
+      "enabled": true,
+      "modes": [
+        "raw"
+      ],
+      "source_revision": "1"
+    }
+  ],
+  "plans": [],
+  "corrections": [],
+  "correction_sets": [],
+  "clocks": [
+    {
+      "instance": "000000000000000000000000000000000000000000000001",
+      "type": "clock",
+      "id": "9",
+      "revision": "1",
+      "boot": "7",
+      "mono_us": "2000000",
+      "utc_us": "1700000002000000",
+      "quality": "derived",
+      "origin": "synthetic",
+      "valid_from_us": "0",
+      "valid_to_us": "4000000"
+    }
+  ],
+  "changes": [
+    {
+      "instance": "000000000000000000000000000000000000000000000001",
+      "type": "change",
+      "id": "1",
+      "revision": "2",
+      "stream": "3",
+      "seq": "41",
+      "previous": "1",
+      "reason": "time",
+      "clock_id": "9",
+      "clock_revision": "1"
+    }
+  ],
+  "segments": []
 }
 ~~~
 
