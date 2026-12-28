@@ -51,7 +51,7 @@ e067350000000000e06735000000000000000000000000000100000000000000
 ~~~json
 {
   "configs": [{"instance":"000000000000000000000000000000000000000000000001","type":"config","id":"4","revision":"1","stream":"4","unit_profile":"metric","period_ms":"2000","enabled":true,"modes":["measurement"],"source_revision":"1"}],
-  "plans": [{"instance":"000000000000000000000000000000000000000000000001","type":"plan","id":"7","revision":"1","series":"9","start_mode":"now","start_value":"0","stop_mode":"epsilon","duration_ms":"0","min_ms":"6000","max_ms":"6000","epsilon_x100":"5000","pause_ms":"0","results":"1","retry_invalid":false,"lost_max":"0"}],
+  "plans": [{"instance":"000000000000000000000000000000000000000000000001","type":"plan","id":"7","revision":"1","series":"9","start_mode":"now","start_value":null,"stop_mode":"epsilon","duration_ms":null,"min_ms":"6000","max_ms":"6000","epsilon_x100":"5000","pause_ms":"0","results":"1","retry_invalid":false,"lost_max":"0"}],
   "corrections": [],
   "correction_sets": [],
   "clocks": [],
@@ -92,7 +92,7 @@ c0cf6a000000000000127a0000000000e070720000000000e070720000000000
 ~~~json
 {
   "configs": [{"instance":"000000000000000000000000000000000000000000000001","type":"config","id":"4","revision":"1","stream":"4","unit_profile":"metric","period_ms":"2000","enabled":true,"modes":["measurement"],"source_revision":"1"}],
-  "plans": [{"instance":"000000000000000000000000000000000000000000000001","type":"plan","id":"7","revision":"1","series":"9","start_mode":"now","start_value":"0","stop_mode":"epsilon","duration_ms":"0","min_ms":"6000","max_ms":"6000","epsilon_x100":"5000","pause_ms":"0","results":"1","retry_invalid":false,"lost_max":"0"}],
+  "plans": [{"instance":"000000000000000000000000000000000000000000000001","type":"plan","id":"7","revision":"1","series":"9","start_mode":"now","start_value":null,"stop_mode":"epsilon","duration_ms":null,"min_ms":"6000","max_ms":"6000","epsilon_x100":"5000","pause_ms":"0","results":"1","retry_invalid":false,"lost_max":"0"}],
   "corrections": [],
   "correction_sets": [],
   "clocks": [],
