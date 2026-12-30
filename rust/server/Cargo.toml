@@ -1,0 +1,11 @@
+[package]
+name = "atomfast-server"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+atomfast-core = { path = "../core" }
+
+[dev-dependencies]
+atomfast-gateway = { path = "../gateway" }

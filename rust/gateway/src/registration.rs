@@ -1,0 +1,266 @@
+//! M1NO v1. High-water marks of the current journal instance only.
+//! A candidate is private until the same root publishes body and status.
+//! Never infer numbering from the oldest surviving slot or from wall time.
+use crate::{
+    afm_store::{batch, Descriptor, Error, Store},
+    media::Flash,
+};
+use atomfast_core::{
+    afm::Page,
+    decoder::Session,
+    raw::{Metadata, Timestamp},
+};
+
+const BASE: usize = batch::END;
+const TABLE: usize = BASE + 80;
+const STREAMS: usize = 64;
+pub(crate) const END: usize = TABLE + STREAMS * 12;
+const _: () = assert!(END <= crate::afm_store::DESCRIPTOR);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Head {
+    pub boot: u64,
+    pub order: u64,
+    pub session: u64,
+}
+/// Source and timing supplied by the verified catalog and ingress ledger.
+/// The writer assigns every persistent number, including the BLE session.
+pub struct Raw {
+    pub dictionary_index: u32,
+    pub source_id: u64,
+    pub config_revision: u64,
+    pub timestamp: Timestamp,
+    pub interval_us: u64,
+    pub sample_flags: u64,
+    pub valid: bool,
+}
+pub struct Boot {
+    instance: [u8; 24],
+    number: u64,
+}
+fn wide(d: &Descriptor, k: usize) -> u64 {
+    u64::from_le_bytes(d[k..k + 8].try_into().unwrap())
+}
+fn put(d: &mut Descriptor, k: usize, n: u64) {
+    d[k..k + 8].copy_from_slice(&n.to_le_bytes())
+}
+fn stream(d: &Descriptor, i: usize) -> u32 {
+    let k = TABLE + i * 12;
+    u32::from_le_bytes(d[k..k + 4].try_into().unwrap())
+}
+/// Only on a fresh descriptor, before Store::provision.
+pub fn initialize(d: &mut Descriptor, instance: [u8; 24]) -> bool {
+    if d[BASE..END].iter().any(|&x| x != 0) {
+        return false;
+    }
+    d[BASE..BASE + 4].copy_from_slice(b"M1NO");
+    d[BASE + 4] = 1;
+    d[BASE + 8..BASE + 32].copy_from_slice(&instance);
+    true
+}
+pub fn read(d: &Descriptor, instance: [u8; 24]) -> Option<Head> {
+    if &d[BASE..BASE + 4] != b"M1NO"
+        || d[BASE + 4] != 1
+        || d[BASE + 6..BASE + 8] != [0; 2]
+        || d[BASE + 8..BASE + 32] != instance
+    {
+        return None;
+    }
+    let count = usize::from(d[BASE + 5]);
+    if count > STREAMS || d[TABLE + 12 * count..END].iter().any(|&x| x != 0) {
+        return None;
+    }
+    let head = Head {
+        boot: wide(d, BASE + 32),
+        order: wide(d, BASE + 40),
+        session: wide(d, BASE + 48),
+    };
+    if head.session > head.order || (head.boot == 0 && head.order != 0) {
+        return None;
+    }
+    let conn = wide(d, BASE + 72);
+    if (conn == 0 && d[BASE + 56..BASE + 72] != [0; 16]) || (conn != 0 && head.session == 0) {
+        return None;
+    }
+    let mut total = 0u64;
+    for i in 0..count {
+        let id = stream(d, i);
+        let seq = wide(d, TABLE + i * 12 + 4);
+        if id == 0 || seq == 0 || (0..i).any(|j| stream(d, j) == id) {
+            return None;
+        }
+        total = total.checked_add(seq)?;
+    }
+    (total == head.order).then_some(head)
+}
+pub fn last(d: &Descriptor, instance: [u8; 24], id: u32) -> Option<u64> {
+    read(d, instance)?;
+    if id == 0 {
+        return None;
+    }
+    Some(
+        (0..usize::from(d[BASE + 5]))
+            .find(|&i| stream(d, i) == id)
+            .map_or(0, |i| wide(d, TABLE + 12 * i + 4)),
+    )
+}
+impl Boot {
+    pub fn number(&self) -> u64 {
+        self.number
+    }
+    /// Called after tail reconciliation, before enabling acquisition.
+    pub fn begin<F: Flash>(
+        store: &mut Store<'_, F>,
+        expected: u64,
+        d: &mut Descriptor,
+        p: &mut Page,
+    ) -> Result<Self, Error<F::Error>> {
+        if store.uncertain() {
+            return Err(Error::Uncertain);
+        }
+        if store.staged() || store.generation() != expected {
+            return Err(Error::Conflict);
+        }
+        let instance = store.instance();
+        d.copy_from_slice(store.active_descriptor(p)?);
+        let head = read(d, instance).ok_or(Error::Dependencies)?;
+        if head.order == 0 && store.count() != 0 {
+            return Err(Error::Dependencies);
+        }
+        let number = head.boot.checked_add(1).ok_or(Error::Exhausted)?;
+        put(d, BASE + 32, number);
+        d[BASE + 56..TABLE].fill(0);
+        store.publish_status(d, p)?;
+        if store.active_descriptor(p)? != d {
+            return Err(Error::Conflict);
+        }
+        Ok(Self { instance, number })
+    }
+    pub(crate) fn raw(&self, d: &mut Descriptor, source: Session, fields: Raw) -> Option<Metadata> {
+        let head = read(d, self.instance)?;
+        if self.number != head.boot || source.connection == 0 || fields.dictionary_index == 0 {
+            return None;
+        }
+        let previous = wide(d, BASE + 72);
+        if source.connection < previous {
+            return None;
+        }
+        let session = if source.connection == previous {
+            if source.device != wide(d, BASE + 56) || source.selection != wide(d, BASE + 64) {
+                return None;
+            }
+            head.session
+        } else {
+            head.session.checked_add(1)?
+        };
+        let (seq, registration_order) = advance(d, head, 1)?;
+        put(d, BASE + 48, session);
+        put(d, BASE + 56, source.device);
+        put(d, BASE + 64, source.selection);
+        put(d, BASE + 72, source.connection);
+        Some(Metadata {
+            instance: self.instance,
+            stream: 1,
+            version: 1,
+            seq,
+            registration_order,
+            boot: self.number,
+            session,
+            dictionary_index: fields.dictionary_index,
+            source_id: fields.source_id,
+            config_revision: fields.config_revision,
+            timestamp: fields.timestamp,
+            interval_us: fields.interval_us,
+            sample_flags: fields.sample_flags,
+            valid: fields.valid,
+        })
+    }
+}
+// New registrations only. A time correction never calls this operation.
+fn advance(d: &mut Descriptor, head: Head, id: u32) -> Option<(u64, u64)> {
+    let count = usize::from(d[BASE + 5]);
+    let i = (0..count).find(|&i| stream(d, i) == id).unwrap_or(count);
+    if i == STREAMS || id == 0 {
+        return None;
+    }
+    let k = TABLE + 12 * i;
+    let seq = wide(d, k + 4).checked_add(1)?;
+    let order = head.order.checked_add(1)?;
+    if i == count {
+        d[BASE + 5] += 1;
+        d[k..k + 4].copy_from_slice(&id.to_le_bytes());
+    }
+    put(d, k + 4, seq);
+    put(d, BASE + 40, order);
+    Some((seq, order))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn raw() -> Raw {
+        Raw {
+            dictionary_index: 1,
+            source_id: 1,
+            config_revision: 1,
+            timestamp: Timestamp::Unknown,
+            interval_us: 0,
+            sample_flags: 0,
+            valid: true,
+        }
+    }
+    #[test]
+    fn reconnect_and_reboot_keep_distinct_sequences() {
+        let mut d = [0; crate::afm_store::DESCRIPTOR];
+        let instance = [3; 24];
+        assert!(initialize(&mut d, instance));
+        let mut boot = Boot {
+            instance,
+            number: 1,
+        };
+        put(&mut d, BASE + 32, 1);
+        let s = Session {
+            connection: 1,
+            selection: 1,
+            device: 7,
+        };
+        let first = boot.raw(&mut d, s, raw()).unwrap();
+        assert_eq!(
+            (first.seq, first.session, first.registration_order),
+            (1, 1, 1)
+        );
+        let h = read(&d, instance).unwrap();
+        assert_eq!(advance(&mut d, h, 2), Some((1, 2)));
+        let next = boot.raw(&mut d, s, raw()).unwrap();
+        assert_eq!((next.seq, next.session, next.registration_order), (2, 1, 3));
+        assert!(boot
+            .raw(&mut d, Session { device: 8, ..s }, raw())
+            .is_none());
+        assert_eq!(
+            boot.raw(&mut d, Session { connection: 3, ..s }, raw())
+                .unwrap()
+                .session,
+            2
+        );
+        assert!(boot.raw(&mut d, s, raw()).is_none());
+        put(&mut d, BASE + 32, 2);
+        d[BASE + 56..TABLE].fill(0);
+        assert!(boot.raw(&mut d, s, raw()).is_none());
+        boot.number = 2;
+        let after = boot.raw(&mut d, s, raw()).unwrap();
+        assert_eq!(
+            (
+                after.boot,
+                after.session,
+                after.seq,
+                after.registration_order
+            ),
+            (2, 3, 4, 5)
+        );
+        put(&mut d, BASE + 40, u64::MAX);
+        put(&mut d, TABLE + 4, u64::MAX - 1);
+        let before = d;
+        assert!(boot.raw(&mut d, s, raw()).is_none());
+        assert_eq!(before, d);
+    }
+}
