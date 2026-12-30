@@ -43,7 +43,13 @@
 | 20–23 | retention.rs и media.rs. По перечню ключей сверить единственные потери, отказ и замену карты, границы явной очистки, последний помещающийся день и следующий. Нижняя оценка дефицита К23 не доказывает вместимость К17 |
 | 24–25 | web.rs и integrations.rs. Разрыв сети и отдельно отказ БД, затем возврат. По запросам и очередям проверить независимые каналы, темы, единицы и отсутствие подтверждения основной БД от внешнего клиента |
 | 26–29 | update.rs, config.rs и опрос. Оба пути обновления и отказ до записи, разность до и после каждого сброса, сохранность при ошибке чтения, продолжение работы другой шины и возврат первой |
-| 30–36 | Питание, update.rs, supervisor.rs и опрос. Перечень утрат на переход, один писатель после возврата, чтение старым образом, изолированный и общий отказ, измеренный запрет заряда, различение двух SHT45, разделение питания прибора и шлюза |
+| 30 | На 09 модель и на 11 снятие внешнего питания на допущенном стенде. Граница целых данных сохранена, незавершённый хвост явно неизвестен |
+| 31 | На 09–10 сброс и на 11 возврат питания. Ровно один писатель, без обещания времени на остановку |
+| 32 | На 09–10 модель и на 11 возврат между двумя совместимыми M1. Настройки и очередь читаются, старый сеанс закрыт |
+| 33 | На 09–10 моделировать изолированный и общий отказ, на 11 сверить сроки восстановления и отсутствие цикла перезапусков |
+| 34 | На 09–10 проверить состав, карту символов, отсутствие команд и транзакций заряда. На 11 до питания убедиться в физическом отсутствии зарядного модуля. Проверка заряда полного варианта исключена |
+| 35 | На 09–10 два различимых канала в модели, на 11 две позиции SHT45 с независимыми карточками |
+| 36 | На 09–10 и 11 проверить отдельное отображение заряда Plus2 и отсутствие мониторинга питания шлюза. Только внешний источник |
 | 37–38 | По каждой операции отдельно С1 и С2. Сохранить запросы, ответы и последствия. При расхождении приложить независимый расчёт или условие ТЗ. Ссылка К38 только на приём не охватывает интерфейс и сохранённое состояние |
 | 39–41 | ledger.rs, ingest.rs, import.rs. Два экземпляра с одним номером, одна позиция при уточнении даты, ведомость принятых, повторных, отклонённых и спорных строк. Проверить также чтение внешним клиентом |
 | 42–44 | Привязка и диспетчер. Пустая, совместимая и непроверяемая цели, отмена и смена получателя, ручной разрыв при неизвестном исходе. По журналу сверить отсутствие чужой записи и возобновление только после сверки. К44 про ручную отправку не заменяет разрыв |
@@ -104,128 +110,7 @@ version,instance,stream,seq,revision,boot,mono_us,utc_us,time_quality,source,kin
 **manifest.json** в UTF-8.
 
 ~~~json
-{
-  "format": 1,
-  "sources": [
-    {
-      "instance": "000000000000000000000000000000000000000000000001",
-      "stream": "3",
-      "source": "probe1",
-      "config_revision": "1",
-      "kind": "raw",
-      "model": "synthetic",
-      "location": "bench",
-      "units": [
-        "1",
-        "mSv",
-        "uSv/h",
-        "count",
-        "count/s",
-        "%",
-        "degC"
-      ],
-      "channels": [
-        "flags",
-        "dose_msv",
-        "rate_usvh",
-        "pulses_2s",
-        "cps",
-        "battery_pct",
-        "temp_c"
-      ],
-      "input_stream": null
-    }
-  ],
-  "entries": [
-    {
-      "instance": "000000000000000000000000000000000000000000000001",
-      "stream": "3",
-      "source": "probe1",
-      "config_revision": "1",
-      "seq": "41",
-      "revision": "1",
-      "previous": null,
-      "operation": "initial",
-      "binary_file": "raw.bin",
-      "offset": "0",
-      "length": "13"
-    },
-    {
-      "instance": "000000000000000000000000000000000000000000000001",
-      "stream": "3",
-      "source": "probe1",
-      "config_revision": "1",
-      "seq": "41",
-      "revision": "2",
-      "previous": "1",
-      "operation": "time",
-      "binary_file": "raw.bin",
-      "offset": "13",
-      "length": "13"
-    }
-  ],
-  "files": [
-    {
-      "name": "raw.csv",
-      "length": "371",
-      "sha256": "3bdea6bed997ec3e0465ab64fac97b4150cc080038e0dff9ee33c47a61ae97e4"
-    },
-    {
-      "name": "raw.bin",
-      "length": "26",
-      "sha256": "2572255817fae2d03bdb6f7dddd9a6743c30c358b553143ce03db5d8e3642523"
-    }
-  ],
-  "configs": [
-    {
-      "instance": "000000000000000000000000000000000000000000000001",
-      "type": "config",
-      "id": "3",
-      "revision": "1",
-      "stream": "3",
-      "unit_profile": "metric",
-      "period_ms": "2000",
-      "enabled": true,
-      "modes": [
-        "raw"
-      ],
-      "source_revision": "1"
-    }
-  ],
-  "plans": [],
-  "corrections": [],
-  "correction_sets": [],
-  "clocks": [
-    {
-      "instance": "000000000000000000000000000000000000000000000001",
-      "type": "clock",
-      "id": "9",
-      "revision": "1",
-      "boot": "7",
-      "mono_us": "2000000",
-      "utc_us": "1700000002000000",
-      "quality": "derived",
-      "origin": "synthetic",
-      "valid_from_us": "0",
-      "valid_to_us": "4000000"
-    }
-  ],
-  "changes": [
-    {
-      "instance": "000000000000000000000000000000000000000000000001",
-      "type": "change",
-      "id": "1",
-      "revision": "2",
-      "stream": "3",
-      "seq": "41",
-      "previous": "1",
-      "reason": "time",
-      "clock_id": "9",
-      "clock_revision": "1"
-    }
-  ],
-  "segments": []
-}
+{"format":1,"sources":[{"instance":"000000000000000000000000000000000000000000000001","stream":"3","source":"probe1","config_revision":"1","kind":"raw","model":"synthetic","location":"bench","units":["1","mSv","uSv/h","count","count/s","%","degC"],"channels":["flags","dose_msv","rate_usvh","pulses_2s","cps","battery_pct","temp_c"],"input_stream":null,"origin_board":{"kind":"synthetic","id":"A"},"lineage":{"predecessor":null,"rank":"1","known":true},"detector":{"kind":"synthetic","id":"probe1"}}],"entries":[{"instance":"000000000000000000000000000000000000000000000001","stream":"3","source":"probe1","config_revision":"1","seq":"41","registration_order":"1","dictionary_revision":"1","session":"1","source_id":"1","interval_us":"2000000","sample_flags":"0","valid":true,"presence":"0","revision":"1","previous":null,"operation":"initial","binary_file":"raw.bin","offset":"0","length":"13"},{"instance":"000000000000000000000000000000000000000000000001","stream":"3","source":"probe1","config_revision":"1","seq":"41","registration_order":"1","dictionary_revision":"2","session":"1","source_id":"1","interval_us":"2000000","sample_flags":"0","valid":true,"presence":"1","revision":"2","previous":"1","operation":"time","binary_file":"raw.bin","offset":"13","length":"13"}],"files":[{"name":"raw.csv","length":"371","sha256":"3bdea6bed997ec3e0465ab64fac97b4150cc080038e0dff9ee33c47a61ae97e4"},{"name":"raw.bin","length":"26","sha256":"2572255817fae2d03bdb6f7dddd9a6743c30c358b553143ce03db5d8e3642523"}],"configs":[{"instance":"000000000000000000000000000000000000000000000001","type":"config","id":"3","revision":"1","stream":"3","unit_profile":"metric","period_ms":"2000","enabled":true,"modes":["raw"],"source_revision":"1"}],"plans":[],"corrections":[],"correction_sets":[],"clocks":[{"instance":"000000000000000000000000000000000000000000000001","type":"clock","id":"9","revision":"1","boot":"7","mono_us":"2000000","utc_us":"1700000002000000","quality":"derived","origin":"synthetic","valid_from_us":"0","valid_to_us":"4000000","model":"offset_us_v1","anchor_error_us":"100","drift_ppm":"20","jump_epoch":"0","segment_start_us":"0","segment_end_us":"4000000","previous_epoch":null,"boundary_reason":"boot"}],"changes":[{"instance":"000000000000000000000000000000000000000000000001","type":"change","id":"1","revision":"2","stream":"3","seq":"41","previous":"1","reason":"time","clock_id":"9","clock_revision":"1"}],"segments":[]}
 ~~~
 
 Смещения 0 и 13 дают по 13 байт. Обе версии декодируются в одни и те же семь значений, включая 8 импульсов за 2 с и −2 °C. В базе одна позиция, две версии, новая дата не меняет исходную. При повторе прирост нулевой. Проверки отказа проводить независимо. При смещении 14 у второй записи последний байт выходит за файл. При замене последнего байта на 00 без пересчёта суммы нарушена целостность. После пересчёта суммы при прежнем CSV остаётся расхождение температуры. Во всех трёх случаях исключить автоматическую запись.
