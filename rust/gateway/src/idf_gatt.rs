@@ -29,6 +29,15 @@ fn uuid128(id: u128) -> sys::esp_bt_uuid_t {
     uuid
 }
 
+#[cfg(feature = "f1")]
+use core::sync::atomic::{AtomicU32, Ordering};
+#[cfg(feature = "f1")]
+static BINDING: AtomicU32 = AtomicU32::new(0);
+#[cfg(feature = "f1")]
+pub(crate) fn observed_time() -> u64 {
+    // SAFETY: no pointer parameters.
+    unsafe { sys::esp_timer_get_time() }.max(0) as u64
+}
 #[derive(Clone, Copy)]
 pub struct Port {
     interface: sys::esp_gatt_if_t,
@@ -37,6 +46,8 @@ pub struct Port {
 
 impl Port {
     pub fn new(interface: sys::esp_gatt_if_t, peer: Peer) -> Self {
+        #[cfg(feature = "f1")]
+        BINDING.store(0, Ordering::Release);
         Self { interface, peer }
     }
 
@@ -80,7 +91,51 @@ impl Port {
         at_us: u64,
         event: &sys::esp_ble_gattc_cb_param_t_gattc_notify_evt_param,
     ) -> Option<crate::ble_frame::Frame> {
+        #[cfg(feature = "f1")]
+        let observed = {
+            use crate::f1_observer::live;
+            let peer = Peer {
+                address: event.remote_bda,
+                address_type: self.peer.address_type,
+            };
+            let bound = event.handle != 0
+                && peer == self.peer
+                && event.is_notify
+                && BINDING.load(Ordering::Acquire)
+                    == ((event.conn_id as u32) << 16 | event.handle as u32);
+            if event.value.is_null() && event.value_len != 0 {
+                live::lost(at_us);
+                0
+            } else {
+                // SAFETY: the live callback guarantees exactly value_len readable bytes.
+                let payload = if event.value_len == 0 {
+                    &[][..]
+                } else {
+                    unsafe { core::slice::from_raw_parts(event.value, event.value_len as usize) }
+                };
+                live::input(
+                    at_us,
+                    atomfast_core::decoder::Session {
+                        device: peer.device(),
+                        ..session
+                    },
+                    event.handle,
+                    peer.address_type,
+                    bound,
+                    payload,
+                    observed_time,
+                )
+            }
+        };
         if !event.is_notify || event.remote_bda != self.peer.address {
+            #[cfg(feature = "f1")]
+            crate::f1_observer::live::finish(
+                observed,
+                observed_time(),
+                0,
+                if event.is_notify { 2 } else { 12 },
+                None,
+            );
             return None;
         }
         let bytes = if event.value_len == 13 && !event.value.is_null() {
@@ -89,12 +144,14 @@ impl Port {
         } else {
             &[]
         };
-        Some(crate::ble_frame::Frame::capture(
-            session,
-            at_us,
-            event.handle,
-            bytes,
-        ))
+        let frame = crate::ble_frame::Frame::capture(session, at_us, event.handle, bytes);
+        #[cfg(feature = "f1")]
+        let frame = {
+            let mut f = frame;
+            f.observed = observed;
+            f
+        };
+        Some(frame)
     }
 
     pub fn open(&self) -> Result<(), Error> {
@@ -116,7 +173,8 @@ impl Port {
     /// Query only after ESP_GATTC_SEARCH_CMPL_EVT. Request two entries
     /// so that duplicate matches cannot silently select the first one.
     pub fn resolve(&self, conn: u16) -> Result<Discovery, Error> {
-        fn unique(status: sys::esp_gatt_status_t, count: u16) -> Result<(), Error> {
+        fn unique(stage:&str,status: sys::esp_gatt_status_t, count: u16) -> Result<(), Error> {
+            crate::idf_f1_start::report(format_args!("GATT {stage} status={status} count={count}"));
             if status != 0 {
                 return Err(Error::Native(status as i32));
             }
@@ -135,7 +193,7 @@ impl Port {
         // synchronous cache lookup. Inspect only a single confirmed result.
         unsafe {
             let mut services: [sys::esp_gattc_service_elem_t; 2] = core::mem::zeroed();
-            unique(
+            unique("service",
                 sys::esp_ble_gattc_get_service(
                     self.interface,
                     conn,
@@ -152,7 +210,7 @@ impl Port {
             }
             let mut chars: [sys::esp_gattc_char_elem_t; 2] = core::mem::zeroed();
             count = 2;
-            unique(
+            unique("characteristic",
                 sys::esp_ble_gattc_get_char_by_uuid(
                     self.interface,
                     conn,
@@ -170,7 +228,7 @@ impl Port {
             }
             let mut descriptors: [sys::esp_gattc_descr_elem_t; 2] = core::mem::zeroed();
             count = 2;
-            unique(
+            unique("descriptor",
                 sys::esp_ble_gattc_get_descr_by_char_handle(
                     self.interface,
                     conn,
@@ -203,6 +261,8 @@ impl Port {
         let status = unsafe {
             match cmd {
                 Command::Search(SERVICE) => {
+                    crate::idf_scan::update(self.peer,false);
+                    crate::idf_f1_start::report(format_args!("connected service search"));
                     sys::esp_ble_gattc_search_service(self.interface, conn, &mut uuid128(SERVICE))
                 }
                 Command::Register(value) if value != 0 => sys::esp_ble_gattc_register_for_notify(
@@ -211,6 +271,7 @@ impl Port {
                     value,
                 ),
                 Command::WriteWithResponse(handle, mut bytes) if handle != 0 && bytes == [1, 0] => {
+                    crate::idf_f1_start::report(format_args!("subscribe request"));
                     sys::esp_ble_gattc_write_char_descr(
                         self.interface,
                         conn,
@@ -221,7 +282,10 @@ impl Port {
                         sys::esp_gatt_auth_req_t_ESP_GATT_AUTH_REQ_NONE,
                     )
                 }
-                Command::Close => sys::esp_ble_gattc_close(self.interface, conn),
+                Command::Close => {
+                    crate::idf_f1_start::report(format_args!("GATT local close"));
+                    sys::esp_ble_gattc_close(self.interface, conn)
+                },
                 _ => return Err(Error::Unexpected),
             }
         };
@@ -248,6 +312,7 @@ pub struct Captured {
     pub session: atomfast_core::decoder::Session,
     pub at_us: u64,
     pub event: Callback,
+    trace:Option<(&'static str,u32,u32)>,
 }
 
 impl Port {
@@ -269,13 +334,19 @@ impl Port {
     ) -> Option<Captured> {
         let session = owner?;
         if self.interface != interface || session.device != self.peer.device() {
+            #[cfg(feature = "f1")]
+            if tag == sys::esp_gattc_cb_event_t_ESP_GATTC_NOTIFY_EVT {
+                crate::f1_observer::live::lost(at_us);
+            }
             return None;
         }
         // SAFETY: read exactly the discriminated member during this callback.
+        let mut trace=None;
         let event = unsafe {
             match tag {
                 sys::esp_gattc_cb_event_t_ESP_GATTC_CONNECT_EVT => {
                     let e = data.connect;
+                    trace=Some(("connect",0 as u32,0 as u32));
                     if e.remote_bda != self.peer.address
                         || e.ble_addr_type != u32::from(self.peer.address_type)
                     {
@@ -285,6 +356,7 @@ impl Port {
                 }
                 sys::esp_gattc_cb_event_t_ESP_GATTC_OPEN_EVT => {
                     let e = data.open;
+                    trace=Some(("open",e.status as u32,0 as u32));
                     if e.remote_bda != self.peer.address {
                         return None;
                     }
@@ -296,14 +368,17 @@ impl Port {
                 }
                 sys::esp_gattc_cb_event_t_ESP_GATTC_SEARCH_CMPL_EVT => {
                     let e = data.search_cmpl;
+                    trace=Some(("search",e.status as u32,0 as u32));
                     Callback::SearchComplete(e.conn_id, e.status == 0)
                 }
                 sys::esp_gattc_cb_event_t_ESP_GATTC_REG_FOR_NOTIFY_EVT => {
                     let e = data.reg_for_notify;
+                    trace=Some(("register",e.status as u32,0 as u32));
                     Callback::Registered(e.handle, e.status == 0)
                 }
                 sys::esp_gattc_cb_event_t_ESP_GATTC_WRITE_DESCR_EVT => {
                     let e = data.write;
+                    trace=Some(("cccd",e.status as u32,0 as u32));
                     Callback::Written(e.conn_id, e.handle, e.status == 0)
                 }
                 sys::esp_gattc_cb_event_t_ESP_GATTC_NOTIFY_EVT => Callback::Data(
@@ -318,6 +393,7 @@ impl Port {
                 }
                 sys::esp_gattc_cb_event_t_ESP_GATTC_CLOSE_EVT => {
                     let e = data.close;
+                    trace=Some(("close",e.status as u32,e.reason as u32));
                     if e.remote_bda != self.peer.address {
                         return None;
                     }
@@ -329,6 +405,7 @@ impl Port {
                 }
                 sys::esp_gattc_cb_event_t_ESP_GATTC_DISCONNECT_EVT => {
                     let e = data.disconnect;
+                    trace=Some(("disconnect",0 as u32,e.reason as u32));
                     if e.remote_bda != self.peer.address {
                         return None;
                     }
@@ -340,7 +417,7 @@ impl Port {
         Some(Captured {
             session,
             at_us,
-            event,
+            event,trace,
         })
     }
 }
@@ -351,7 +428,7 @@ pub enum Outcome {
     Pending,
     Power(sys::esp_power_level_t),
     Subscribed,
-    Journal(atomfast_core::ledger::Update),
+    Journal(atomfast_core::ledger::Update, u64),
     Retry(crate::gatt::RetryTimer),
     /// Do not reuse the interface until the owner reconciles this failure.
     Fault(Error),
@@ -369,7 +446,7 @@ impl Port {
         let Captured {
             session,
             at_us,
-            event,
+            event,..
         } = captured;
         if !client.owns(session, self.peer) {
             return Outcome::Ignored;
@@ -390,15 +467,18 @@ impl Port {
             }
             Callback::CloseFailed(_) => return Outcome::Ignored,
             Callback::Opened(conn) => {
-                let next = client.opened(session, self.peer, conn);
                 if rx.owns(session) {
-                    next
+                    client.opened_at(session, self.peer, conn, at_us)
                 } else {
+                    // Retain the native handle for close without refreshing a revoked session.
+                    let _ = client.opened(session, self.peer, conn);
                     client.invalidate(session)
                 }
             }
             _ if !rx.owns(session) => client.invalidate(session),
             Callback::Connected(e) => {
+                crate::idf_f1_start::report(format_args!("GATT initial interval_us={} latency={} timeout_ms={}",
+                    u32::from(e.conn_params.interval)*1250,e.conn_params.latency,u32::from(e.conn_params.timeout)*10));
                 return self
                     .connection_power(&e)
                     .map_or_else(Outcome::Fault, Outcome::Power)
@@ -407,10 +487,19 @@ impl Port {
                 if client.connection() != Some(conn) {
                     return Outcome::Ignored;
                 }
-                let discovery = if ok { self.resolve(conn).ok() } else { None };
+                let discovery = if ok {self.resolve(conn).inspect_err(|e|crate::idf_f1_start::report(format_args!("GATT resolve {e:?}"))).ok()} else {None};
                 client.discovered(session, conn, discovery)
             }
-            Callback::Registered(handle, ok) => client.registered(session, handle, ok),
+            Callback::Registered(handle, ok) => {
+                let cmd = client.registered(session, handle, ok);
+                #[cfg(feature = "f1")]
+                if matches!(cmd, Command::WriteWithResponse(..)) {
+                    if let Some(conn) = client.connection() {
+                        BINDING.store((conn as u32) << 16 | handle as u32, Ordering::Release);
+                    }
+                }
+                cmd
+            }
             Callback::Written(conn, handle, ok) => {
                 client.written(rx, session, conn, handle, ok, at_us)
             }
@@ -420,15 +509,18 @@ impl Port {
                     return Outcome::Ignored;
                 }
                 return match client.dispatch(rx, &frame) {
-                    Ok(Some(update)) => Outcome::Journal(update),
-                    Ok(None) => Outcome::Ignored,
+                    Ok(Some(update)) => Outcome::Journal(update, frame.at_us),
+                    Ok(None) => {crate::idf_f1_start::report(format_args!("GATT notify ignored"));Outcome::Ignored},
                     Err(_) => Outcome::Fault(Error::Unexpected),
                 };
             }
         };
         match command {
             Command::Ignore => Outcome::Ignored,
-            Command::Ready => Outcome::Subscribed,
+            Command::Ready => {
+                crate::idf_scan::update(self.peer,true);
+                Outcome::Subscribed
+            },
             _ => match client.connection() {
                 Some(conn) => match self.execute(conn, command) {
                     Ok(()) => Outcome::Pending,

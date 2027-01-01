@@ -42,10 +42,14 @@ pub fn channel<T>(slots: usize) -> (Producer<T>, Consumer<T>) {
 impl<T> Producer<T> {
     /// No waits for capacity, no device or journal calls from here.
     pub fn offer(&self, value: T, control: bool) {
+        self.try_offer(value, control);
+    }
+    pub(crate) fn try_offer(&self, value: T, control: bool) -> bool {
         if self.loss.load(Ordering::Acquire) == 0 && self.queue.try_send(value).is_ok() {
-            return;
+            return true;
         }
         self.lost(control);
+        false
     }
 
     pub fn lost(&self, control: bool) {

@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="ru" data-page="setup"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Wi-Fi · AtomFast</title>
+<meta name="referrer" content="no-referrer">
+<link rel="stylesheet" href="/gateway.css">
+<script type="module" src="/setup.js"></script></head>
+<body><main>
+<div class="logo">atomfast_gw</div>
+<h1>Подключение к Wi-Fi</h1>
+<noscript>Для настройки включите JavaScript.</noscript>
+<p id="wifi" role="status">Точка настройки</p>
+<form id="station" method="post" autocomplete="off">
+<label for="ssid">Название сети</label>
+<input id="ssid" name="ssid" maxlength="32" required autocapitalize="none" autocorrect="off" spellcheck="false" autocomplete="off" placeholder="WiFi-сеть (SSID)">
+<label for="pass">Пароль сети</label>
+<input id="pass" name="pass" maxlength="64" autocomplete="off" type="password" placeholder="Пароль">
+<p>Для открытой сети оставьте пароль пустым.</p>
+<button id="save" disabled>Сохранить и перезапустить</button>
+</form>
+<p id="result" role="alert"></p>
+<p>После перезапуска подключитесь к той же сети, что и шлюз. Откройте адрес шлюза и выберите «Система → Выбор прибора».</p>
+</main></body></html>

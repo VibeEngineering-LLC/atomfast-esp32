@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="ru" data-page="index"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Главная · AtomFast Gateway</title>
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/ui-theme.css"><link rel="stylesheet" href="/gateway.css">
+<script type="module" src="/gateway.js"></script></head>
+<body>
+<header class="hd"><a class="brand" href="/" aria-current="page"><span class="logo"><i></i><b></b></span><span>AtomFast <span class="ac">Gateway</span></span></a>
+<div class="chips"><span id="pill" class="pill" role="status">Подключение…</span>
+<button id="theme" class="chip">◐ Тема</button></div></header>
+<nav class="tabs" aria-label="Разделы"><a href="/" aria-current="page">Главная</a><a href="/readings">Показания</a><a href="/measure">Измерения</a><a href="/system">Система</a></nav>
+<main class="wrap"><noscript>Для работы со шлюзом включите JavaScript.</noscript><div id="message" role="alert" hidden></div>
+<section class="tiles" aria-label="Показания AtomFast">
+<a href="/readings" class="tile"><span class="lbl">Мощность дозы, мкЗв/ч</span><strong class="big" id="rate">—</strong><span class="sub" id="age">Нет данных</span></a>
+<div class="tile"><span class="lbl">Накопленная доза, мЗв</span><strong class="big" id="dose">—</strong><span class="sub">Счётчик прибора</span></div>
+<div class="tile"><span class="lbl">Скорость счёта, имп/с</span><strong class="big" id="speed">—</strong><span class="sub" id="pulses">Нет данных</span></div>
+<div class="tile"><span class="lbl">Заряд AtomFast, %</span><strong class="big" id="charge">—</strong><span class="sub" id="temperature">Температура неизвестна</span></div>
+</section>
+<div class="grid2">
+<section class="card"><h2>AtomFast</h2>
+<div class="kv"><span>Выбранный прибор</span><span id="target">—</span></div>
+<div class="kv"><span>Приём</span><span id="state">—</span></div>
+<div class="kv"><span>Получено пакетов</span><span id="received">—</span></div>
+<div class="kv"><span>Ошибочных пакетов</span><span id="bad">—</span></div>
+<div class="row"><a class="btn" href="/system#instrument">Выбор прибора</a><a class="btn primary" href="/measure">Новый замер</a></div></section>
+<section class="card"><h2>Шлюз</h2>
+<div class="kv"><span>Время, UTC</span><span id="clock">—</span></div>
+<div class="kv"><span>Запуск</span><span id="boot">—</span></div>
+<div class="kv"><span>Время работы</span><span id="uptime">—</span></div>
+<div class="kv"><span>Wi-Fi</span><span id="wifi">—</span></div>
+<div class="kv"><a href="/system#delivery">Без окончательного подтверждения</a><span id="pgDebt">—</span></div>
+<p class="banner warn show" role="status" id="pgWarning" hidden></p>
+<div class="row"><a class="btn" href="/readings">История показаний</a><a class="btn" href="/system#network">Настроить сеть</a></div></section></div>
+<section class="card"><h2>Потери локального журнала</h2>
+<div class="grid2">
+<div><div class="kv"><span>Вытеснено показаний</span><span id="lostRaw">—</span></div>
+<div class="kv"><span>Из них без подробностей</span><span id="lostRawDetails">—</span></div></div>
+<div><div class="kv"><span>Вытеснено событий</span><span id="lostEvents">—</span></div>
+<div class="kv"><span>Из них без подробностей</span><span id="lostEventDetails">—</span></div></div>
+</div>
+<p class="banner warn show" role="status" id="lossError" hidden>Сводка потерь недоступна.</p>
+<p>Счётчики сохраняются после перезапуска. Они не учитывают пропуски радиосвязи.</p></section>
+</main></body></html>

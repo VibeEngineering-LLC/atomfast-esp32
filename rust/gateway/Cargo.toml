@@ -4,7 +4,19 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 
+[features]
+f1-local = []
+f1 = ["f1-local"]
+f1-install = ["f1-local"]
+f1-fixture = ["f1-local"]
+host-transport = []
+m1cp-test-w = []
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(af_f1_stage_writer)', 'cfg(af_f1_verified_inputs)'] }
+
 [dependencies]
+sha2 = { version = "=0.10.9", default-features = false }
 serde = { version = "=1.0.230", default-features = false, features = ["derive"] }
 serde_json = { version = "=1.0.157", default-features = false, features = ["alloc"] }
 atomfast-core = { path = "../core" }
@@ -14,3 +26,8 @@ esp-idf-sys = "=0.37.2"
 
 [package.metadata.esp-idf-sys]
 esp_idf_version = "v5.5.7"
+
+[[bin]]
+name = "f1-fixture"
+path = "src/bin/f1-fixture.rs"
+required-features = ["f1-fixture"]

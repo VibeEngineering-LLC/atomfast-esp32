@@ -1,4 +1,4 @@
-//! M1/S1 boot policy model, docs/08.md §09. No flash or SDK access.
+//! M1/S1 boot policy model, docs/08.md В§09. No flash or SDK access.
 //! The adapter must verify journal integrity and recency before supplying
 //! evidence. A historical SDK marker does not qualify as a current selection.
 
@@ -17,7 +17,7 @@ pub struct Image {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
     Accepted,
-    Writing,
+    Writing(Image),
     Ready(Image),
     TrialSpent(Image),
     Refused,
@@ -42,6 +42,7 @@ pub enum Selection {
     Unknown,
 }
 
+#[cfg(not(feature = "f1-local"))]
 pub trait Store {
     /// Return None for missing, ambiguous or damaged committed state.
     fn verified_journal(&self) -> Option<Journal>;
@@ -53,6 +54,7 @@ pub trait Store {
     fn select(&mut self, value: Selection) -> bool;
 }
 
+#[cfg(not(feature = "f1-local"))]
 #[derive(Debug, PartialEq, Eq)]
 pub enum Decision {
     Hold,
@@ -60,6 +62,7 @@ pub enum Decision {
     Trial { image: Image, operation: u64 },
 }
 
+#[cfg(not(feature = "f1-local"))]
 fn advance(s: &mut impl Store, old: Journal, working: Image, phase: Phase) -> Option<Journal> {
     let next = Journal {
         generation: old.generation.checked_add(1)?,
@@ -70,6 +73,7 @@ fn advance(s: &mut impl Store, old: Journal, working: Image, phase: Phase) -> Op
     (s.commit(old, next) && s.verified_journal() == Some(next)).then_some(next)
 }
 
+#[cfg(not(feature = "f1-local"))]
 fn fallback(s: &mut impl Store, j: Journal) -> Decision {
     if !s.verified(j.working) {
         return Decision::Hold;
@@ -90,6 +94,7 @@ fn fallback(s: &mut impl Store, j: Journal) -> Decision {
 
 /// A trial decision is valid only in this uninterrupted invocation.
 /// The adapter must never persist the decision itself as permission to boot.
+#[cfg(not(feature = "f1-local"))]
 pub fn decide(s: &mut impl Store) -> Decision {
     use Decision::*;
     use Phase::*;
@@ -98,7 +103,7 @@ pub fn decide(s: &mut impl Store) -> Decision {
     };
     let w = j.working;
     match j.phase {
-        Accepted | Writing => {
+        Accepted => {
             if !s.verified(w) {
                 return Hold;
             }
@@ -107,7 +112,7 @@ pub fn decide(s: &mut impl Store) -> Decision {
                 updates_allowed: j.phase == Accepted && s.selection() == Selection::Working,
             }
         }
-        Refused => fallback(s, j),
+        Refused | Writing(_) => fallback(s, j),
         Ready(c)
             if c.slot != w.slot
                 && s.verified(w)
@@ -142,3 +147,12 @@ pub fn decide(s: &mut impl Store) -> Decision {
         Ready(_) | TrialSpent(_) => fallback(s, j),
     }
 }
+
+#[path = "upload.rs"]
+pub mod upload;
+
+#[path = "update_log.rs"]
+pub mod log;
+
+#[path = "otadata.rs"]
+pub mod otadata;

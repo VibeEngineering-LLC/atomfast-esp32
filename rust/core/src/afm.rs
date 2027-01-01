@@ -46,16 +46,40 @@ pub enum Error {
     Padding,
 }
 
+// Reflected CRC32C. The upper 24 bits shift right by one byte;
+// only the low byte XOR input contributes to the polynomial term.
+const CRC32C_TABLE: [u32; 256] = {
+    let mut table = [0u32; 256];
+    let mut i = 0;
+    while i < table.len() {
+        let mut v = i as u32;
+        let mut j = 0;
+        while j < 8 {
+            v = (v >> 1) ^ (0x82f6_3b78 & 0u32.wrapping_sub(v & 1));
+            j += 1;
+        }
+        table[i] = v;
+        i += 1;
+    }
+    table
+};
+
+#[inline]
+fn crc32c_byte(crc: u32, byte: u8) -> u32 {
+    (crc >> 8) ^ CRC32C_TABLE[usize::from((crc as u8) ^ byte)]
+}
+
 /// CRC32C of all 4096 bytes with the checksum field treated as zero.
 pub fn page_crc(page: &Page) -> u32 {
     let mut crc = u32::MAX;
-    for (i, &byte) in page.iter().enumerate() {
-        if !(60..64).contains(&i) {
-            crc ^= u32::from(byte);
-        }
-        for _ in 0..8 {
-            crc = (crc >> 1) ^ (0x82f6_3b78 & 0u32.wrapping_sub(crc & 1));
-        }
+    for &byte in &page[..60] {
+        crc = crc32c_byte(crc, byte);
+    }
+    for _ in 0..4 {
+        crc = crc32c_byte(crc, 0);
+    }
+    for &byte in &page[64..] {
+        crc = crc32c_byte(crc, byte);
     }
     !crc
 }

@@ -108,14 +108,21 @@ impl Client {
         })
     }
 
+    /// Untimed callers keep the original deadline. The native adapter uses
+    /// opened_at with the monotonic timestamp captured by the OPEN callback.
     pub fn opened(&mut self, session: Session, peer: Peer, conn: u16) -> Command {
+        self.opened_at(session, peer, conn, self.last_activity_us)
+    }
+
+    pub fn opened_at(&mut self, session: Session, peer: Peer, conn: u16, at_us: u64) -> Command {
         if session != self.session || !matches!(self.phase, Phase::Opening) {
             return Command::Ignore;
         }
         self.conn = Some(conn);
-        if peer != self.peer {
+        if peer != self.peer || at_us < self.last_activity_us {
             return self.close();
         }
+        self.last_activity_us = at_us;
         self.phase = Phase::Searching;
         Command::Search(SERVICE)
     }

@@ -62,11 +62,28 @@ struct Root {
     bank: u32,
 }
 
+#[cfg(feature = "f1-local")]
+pub(crate) fn initial_header(instance: [u8; 24], fmt: Format, p: &mut Page) {
+    Root::initial(instance).encode(fmt, p);
+}
+
 fn descriptor(p: &Page) -> &Descriptor {
     p[64..].try_into().expect("fixed root descriptor length")
 }
 
 impl Root {
+    fn initial(instance: [u8; 24]) -> Self {
+        Root {
+            instance,
+            count: 0,
+            generation: 1,
+            bank: 0,
+            unresolved: false,
+            spare: false,
+            recent: [NONE; 2],
+        }
+    }
+
     fn encode(self, fmt: Format, p: &mut Page) {
         p[..64].fill(0);
         p[..4].copy_from_slice(b"M1RT");
@@ -158,6 +175,11 @@ pub struct Store<'a, F> {
     fmt: Format,
     uncertain: bool,
     reload: bool,
+    pub(crate) wall: crate::wall::Wall,
+    #[cfg(feature = "f1-local")]
+    pub(crate) cut: Option<crate::cold::history_cut::Cut<'a>>,
+    #[cfg(feature = "f1-local")]
+    pub(crate) history_head: Option<crate::cold::history::VerifiedHead>,
     live_batches: [Option<u64>; 2],
 }
 
@@ -204,15 +226,7 @@ impl<'a, F: Flash> Store<'a, F> {
                 return Err(Error::Conflict);
             }
         }
-        let root = Root {
-            instance,
-            count: 0,
-            generation: 1,
-            bank: 0,
-            unresolved: false,
-            spare: false,
-            recent: [NONE; 2],
-        };
+        let root = Root::initial(instance);
         buf[64..].copy_from_slice(initial);
         root.encode(fmt, buf);
         media.stage(Region::Protected, ROOT_BASE, buf)?;
@@ -222,6 +236,11 @@ impl<'a, F: Flash> Store<'a, F> {
             root,
             uncertain: false,
             reload: false,
+            wall: Default::default(),
+            #[cfg(feature = "f1-local")]
+            cut: None,
+            #[cfg(feature = "f1-local")]
+            history_head: None,
             live_batches: [None; 2],
         })
     }
@@ -291,10 +310,21 @@ impl<'a, F: Flash> Store<'a, F> {
                 root,
                 uncertain: damaged || root.unresolved,
                 reload: false,
+                wall: Default::default(),
+                #[cfg(feature = "f1-local")]
+                cut: None,
+                #[cfg(feature = "f1-local")]
+                history_head: None,
                 live_batches: [None; 2],
             });
         }
         Err(Error::InvalidRoot)
+    }
+    pub(crate) fn settings_media(&mut self) -> &mut Media<F> {
+        self.media
+    }
+    pub(crate) fn settled(&self) -> bool {
+        !self.reload && !self.uncertain && !self.staged()
     }
     pub fn uncertain(&self) -> bool {
         self.uncertain
@@ -315,11 +345,21 @@ impl<'a, F: Flash> Store<'a, F> {
         self.root.count
     }
 
+    #[cfg(feature = "f1-local")]
+    pub(crate) fn before_data_edit(&mut self, page: u16) {
+        if self.history_head.as_ref().is_some_and(|head| page < head.sealed) {
+            self.history_head = None;
+        }
+    }
+
     pub fn read_page(&mut self, id: u16, buf: &mut Page) -> Result<(), Error<F::Error>> {
         if self.reload {
             return Err(Error::Reload);
         }
-        read(self.media, self.root, self.fmt, id, buf)
+        let result = read(self.media, self.root, self.fmt, id, buf);
+        #[cfg(feature = "f1-local")]
+        if result.is_err() { self.history_head = None; }
+        result
     }
 
     pub fn active_descriptor<'b>(
@@ -367,6 +407,18 @@ impl<'a, F: Flash> Store<'a, F> {
         verified: impl FnOnce(&Descriptor) -> bool,
         buf: &mut Page,
     ) -> Result<(), Error<F::Error>> {
+        self.commit_raw(expected, edits, deps, verified, buf, None, None)
+    }
+    pub(crate) fn commit_raw(
+        &mut self,
+        expected: u64,
+        edits: &[Edit],
+        deps: &Descriptor,
+        verified: impl FnOnce(&Descriptor) -> bool,
+        buf: &mut Page,
+        link: Option<[u8; 6]>,
+        interruption: Option<&batch::Interruption>,
+    ) -> Result<(), Error<F::Error>> {
         if self.reload {
             return Err(Error::Reload);
         }
@@ -384,7 +436,12 @@ impl<'a, F: Flash> Store<'a, F> {
         }
         let mut next = self.root.successor()?;
         next.successor()?;
-        self.check_edits(deps, edits, buf)?;
+        self.check_edits(deps, edits, buf, link, interruption)?;
+        self.check_sources(deps, edits, buf, interruption.map_or(0, |v| v.number()))?;
+        // All AFM data publications pass here before staging either edit.
+        // Never keep a stale proof, even if a subsequent write fails.
+        #[cfg(feature = "f1-local")]
+        for edit in edits { self.before_data_edit(edit.page); }
         next.recent = [NONE; 2];
         next.spare = true;
         for (i, e) in edits.iter().enumerate() {
@@ -406,7 +463,11 @@ impl<'a, F: Flash> Store<'a, F> {
             self.stage(Region::Spare, i as u32, buf)?;
         }
         buf[64..].copy_from_slice(deps);
-        self.publish(next, buf)
+        self.publish(next, buf)?;
+        if let Some(v) = interruption {
+            v.retire(self);
+        }
+        Ok(())
     }
     /// Idempotent copy-back. An uncertain tail remains flagged on disk.
     pub fn restore(&mut self, buf: &mut Page) -> Result<(), Error<F::Error>> {
@@ -436,3 +497,31 @@ pub mod status;
 #[forbid(unsafe_code)]
 #[path = "registration.rs"]
 pub mod registration;
+
+#[forbid(unsafe_code)]
+#[path = "catalog.rs"]
+pub mod catalog;
+
+#[forbid(unsafe_code)]
+#[path = "clock_store.rs"]
+pub mod clock_store;
+
+#[forbid(unsafe_code)]
+#[path = "loss_store.rs"]
+pub mod loss_store;
+
+#[forbid(unsafe_code)]
+#[path = "events.rs"]
+pub mod events;
+
+#[forbid(unsafe_code)]
+#[path = "ingress_log.rs"]
+pub mod ingress_log;
+
+#[forbid(unsafe_code)]
+#[path = "measure_store.rs"]
+pub mod measure_store;
+
+#[forbid(unsafe_code)]
+#[path = "wall_store.rs"]
+pub mod wall_store;

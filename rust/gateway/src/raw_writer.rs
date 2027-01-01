@@ -48,6 +48,8 @@ pub struct Prepared<'a> {
     pending: Pending,
     plan: Plan<'a>,
     slot: Slot,
+    pub(crate) interruption: Option<&'a crate::afm_store::batch::Interruption>,
+    pub(crate) link: Option<[u8; 6]>,
 }
 
 impl<'a> Prepared<'a> {
@@ -89,6 +91,8 @@ impl<'a> Prepared<'a> {
             pending,
             plan,
             slot,
+            link: None,
+            interruption: None,
         })
     }
 
@@ -105,6 +109,61 @@ impl<'a> Prepared<'a> {
         store: &mut Store<'_, F>,
         buf: &mut Page,
         verify: impl FnOnce(&Descriptor) -> bool,
+    ) -> Result<Receipt, Error<F::Error>> {
+        self.persist_observed(
+            task,
+            store,
+            buf,
+            verify,
+            None,
+            crate::placement::Reason::Free,
+            0,
+        )
+    }
+
+    pub(crate) fn persist_observed<D: Driver, F: Flash>(
+        &self,
+        task: &mut Task<D>,
+        store: &mut Store<'_, F>,
+        buf: &mut Page,
+        verify: impl FnOnce(&Descriptor) -> bool,
+        scratch: Option<&mut Page>,
+        reason: crate::placement::Reason,
+        status: u32,
+    ) -> Result<Receipt, Error<F::Error>> {
+        let outcome = self.persist_inner(task, store, buf, verify, (scratch, reason, status));
+        #[cfg(feature = "f1")]
+        {
+            let (code, key) = match &outcome {
+                Ok(_) => (0, Some(self.plan.meta)),
+                Err(Error::Store(e))
+                    if !store.uncertain()
+                        && store.generation() == self.plan.generation
+                        && !matches!(e, afm_store::Error::Reload | afm_store::Error::Uncertain) =>
+                {
+                    (13, None)
+                }
+                Err(_) => (14, None),
+            };
+            crate::f1_observer::live::finish(
+                self.pending.observed,
+                crate::f1_observer::records::time(self.pending.at_us),
+                store.generation(),
+                code,
+                key,
+            );
+        }
+        outcome
+    }
+
+    #[inline]
+    fn persist_inner<D: Driver, F: Flash>(
+        &self,
+        task: &mut Task<D>,
+        store: &mut Store<'_, F>,
+        buf: &mut Page,
+        verify: impl FnOnce(&Descriptor) -> bool,
+        _context: (Option<&mut Page>, crate::placement::Reason, u32),
     ) -> Result<Receipt, Error<F::Error>> {
         let p = &self.plan;
         if task.pending() != Some(self.pending) || store.instance() != p.meta.instance {
@@ -139,12 +198,14 @@ impl<'a> Prepared<'a> {
                 change,
                 slot: &self.slot,
             };
-            store.commit(
+            store.commit_raw(
                 p.generation,
                 &[edit],
                 p.descriptor,
                 |d| d == p.descriptor,
                 buf,
+                self.link,
+                self.interruption,
             )?;
         }
         // A different writer's generation or a matching key with changed
@@ -156,13 +217,27 @@ impl<'a> Prepared<'a> {
         if buf[48..56] != (p.generation + 1).to_le_bytes() || !self.matches(buf, &self.slot) {
             return Err(Error::Conflict);
         }
+        #[cfg(feature = "f1")]
+        let observed = if self.link.is_none() && self.interruption.is_none() {
+            crate::f1_observer::records::raw(store, p, self.pending, &self.slot, buf, _context)
+        } else {
+            None
+        };
         store.restore(buf)?;
         if store.generation() != p.generation + 2 || store.active_descriptor(buf)? != p.descriptor {
             return Err(Error::Conflict);
         }
+        #[cfg(feature = "f1")]
+        let restored = observed.map(|old| (old, crate::f1_observer::records::Root::checked(buf)));
         store.read_page(p.page, buf)?;
         if !self.matches(buf, &self.slot) || !task.acknowledge(self.pending.ticket) {
             return Err(Error::Conflict);
+        }
+        #[cfg(feature = "f1")]
+        if let Some((old, new)) = restored {
+            crate::f1_observer::records::copy_back(old, new, buf, self.pending.at_us)
+        } else if self.pending.observed != 0 {
+            crate::f1_observer::live::lost(crate::f1_observer::records::time(self.pending.at_us))
         }
         Ok(if delta == 0 {
             Receipt::Written

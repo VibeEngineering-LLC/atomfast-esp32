@@ -26,7 +26,8 @@ pub struct Head {
 /// Source and timing supplied by the verified catalog and ingress ledger.
 /// The writer assigns every persistent number, including the BLE session.
 pub struct Raw {
-    pub dictionary_index: u32,
+    pub dictionary_revision: u64,
+    pub source_revision: u64,
     pub source_id: u64,
     pub config_revision: u64,
     pub timestamp: Timestamp,
@@ -93,6 +94,11 @@ pub fn read(d: &Descriptor, instance: [u8; 24]) -> Option<Head> {
     }
     (total == head.order).then_some(head)
 }
+/// F1 retains the original stream for the first detector. Additional IDs
+/// use the immutable first M1SC row of that detector, never a truncated ID.
+pub fn is_raw_stream(id: u32) -> bool {
+    id == 1 || cfg!(feature = "f1-local") && (0x8000_0002..=0x8000_0040).contains(&id)
+}
 pub fn last(d: &Descriptor, instance: [u8; 24], id: u32) -> Option<u64> {
     read(d, instance)?;
     if id == 0 {
@@ -128,6 +134,7 @@ impl Boot {
             return Err(Error::Dependencies);
         }
         let number = head.boot.checked_add(1).ok_or(Error::Exhausted)?;
+        super::ingress_log::new_boot(d);
         put(d, BASE + 32, number);
         d[BASE + 56..TABLE].fill(0);
         store.publish_status(d, p)?;
@@ -136,9 +143,41 @@ impl Boot {
         }
         Ok(Self { instance, number })
     }
-    pub(crate) fn raw(&self, d: &mut Descriptor, source: Session, fields: Raw) -> Option<Metadata> {
+    /// Advance only a scratch descriptor. Stream 1 belongs to Plus2.
+    pub(crate) fn register_environment(
+        &self,
+        d: &mut Descriptor,
+        stream: u32,
+    ) -> Option<(u64, u64)> {
         let head = read(d, self.instance)?;
-        if self.number != head.boot || source.connection == 0 || fields.dictionary_index == 0 {
+        if head.boot != self.number || is_raw_stream(stream) {
+            return None;
+        }
+        advance(d, head, stream)
+    }
+    #[cfg(test)]
+    pub(crate) fn raw(
+        &self,
+        d: &mut Descriptor,
+        source: Session,
+        fields: Raw,
+        index: u32,
+    ) -> Option<Metadata> {
+        self.raw_for(d, source, fields, index, 1)
+    }
+    pub(crate) fn raw_for(
+        &self,
+        d: &mut Descriptor,
+        source: Session,
+        fields: Raw,
+        index: u32,
+        stream: u32,
+    ) -> Option<Metadata> {
+        if !is_raw_stream(stream) {
+            return None;
+        }
+        let head = read(d, self.instance)?;
+        if self.number != head.boot || source.connection == 0 || index == 0 {
             return None;
         }
         let previous = wide(d, BASE + 72);
@@ -153,20 +192,20 @@ impl Boot {
         } else {
             head.session.checked_add(1)?
         };
-        let (seq, registration_order) = advance(d, head, 1)?;
+        let (seq, registration_order) = advance(d, head, stream)?;
         put(d, BASE + 48, session);
         put(d, BASE + 56, source.device);
         put(d, BASE + 64, source.selection);
         put(d, BASE + 72, source.connection);
         Some(Metadata {
             instance: self.instance,
-            stream: 1,
+            stream,
             version: 1,
             seq,
             registration_order,
             boot: self.number,
             session,
-            dictionary_index: fields.dictionary_index,
+            dictionary_index: index,
             source_id: fields.source_id,
             config_revision: fields.config_revision,
             timestamp: fields.timestamp,
@@ -177,7 +216,7 @@ impl Boot {
     }
 }
 // New registrations only. A time correction never calls this operation.
-fn advance(d: &mut Descriptor, head: Head, id: u32) -> Option<(u64, u64)> {
+pub(super) fn advance(d: &mut Descriptor, head: Head, id: u32) -> Option<(u64, u64)> {
     let count = usize::from(d[BASE + 5]);
     let i = (0..count).find(|&i| stream(d, i) == id).unwrap_or(count);
     if i == STREAMS || id == 0 {
@@ -200,7 +239,8 @@ mod tests {
     use super::*;
     fn raw() -> Raw {
         Raw {
-            dictionary_index: 1,
+            dictionary_revision: 1,
+            source_revision: 7,
             source_id: 1,
             config_revision: 1,
             timestamp: Timestamp::Unknown,
@@ -224,30 +264,30 @@ mod tests {
             selection: 1,
             device: 7,
         };
-        let first = boot.raw(&mut d, s, raw()).unwrap();
+        let first = boot.raw(&mut d, s, raw(), 1).unwrap();
         assert_eq!(
             (first.seq, first.session, first.registration_order),
             (1, 1, 1)
         );
         let h = read(&d, instance).unwrap();
         assert_eq!(advance(&mut d, h, 2), Some((1, 2)));
-        let next = boot.raw(&mut d, s, raw()).unwrap();
+        let next = boot.raw(&mut d, s, raw(), 1).unwrap();
         assert_eq!((next.seq, next.session, next.registration_order), (2, 1, 3));
         assert!(boot
-            .raw(&mut d, Session { device: 8, ..s }, raw())
+            .raw(&mut d, Session { device: 8, ..s }, raw(), 1)
             .is_none());
         assert_eq!(
-            boot.raw(&mut d, Session { connection: 3, ..s }, raw())
+            boot.raw(&mut d, Session { connection: 3, ..s }, raw(), 1)
                 .unwrap()
                 .session,
             2
         );
-        assert!(boot.raw(&mut d, s, raw()).is_none());
+        assert!(boot.raw(&mut d, s, raw(), 1).is_none());
         put(&mut d, BASE + 32, 2);
         d[BASE + 56..TABLE].fill(0);
-        assert!(boot.raw(&mut d, s, raw()).is_none());
+        assert!(boot.raw(&mut d, s, raw(), 1).is_none());
         boot.number = 2;
-        let after = boot.raw(&mut d, s, raw()).unwrap();
+        let after = boot.raw(&mut d, s, raw(), 1).unwrap();
         assert_eq!(
             (
                 after.boot,
@@ -260,7 +300,82 @@ mod tests {
         put(&mut d, BASE + 40, u64::MAX);
         put(&mut d, TABLE + 4, u64::MAX - 1);
         let before = d;
-        assert!(boot.raw(&mut d, s, raw()).is_none());
+        assert!(boot.raw(&mut d, s, raw(), 1).is_none());
         assert_eq!(before, d);
     }
+}
+
+/// Both physical roots must agree on the numbering lineage. A predecessor
+/// can point to a reused spare, so compare only its sealed root, never
+/// dereference its old data mappings.
+pub(crate) fn check_lineage<F: Flash>(
+    store: &mut Store<'_, F>,
+    d: &mut Descriptor,
+    p: &mut Page,
+) -> Result<Head, Error<F::Error>> {
+    let instance = store.instance();
+    d.copy_from_slice(store.active_descriptor(p)?);
+    let current = read(d, instance).ok_or(Error::Dependencies)?;
+    if store.uncertain() {
+        return Err(Error::Uncertain);
+    }
+    let generation = store.generation();
+    if generation == 1 {
+        if current.boot != 0 || current.order != 0 || store.count() != 0 {
+            return Err(Error::Dependencies);
+        }
+        return Ok(current);
+    }
+    let bank = store.root.bank ^ 1;
+    store.media.read(
+        super::Region::Protected,
+        (super::ROOT_BASE + bank) * super::PAGE as u32,
+        p,
+    )?;
+    let prev = super::Root::parse(p, store.fmt, instance, bank).ok_or(Error::InvalidRoot)?;
+    if prev.generation != generation - 1 || prev.unresolved || prev.count > store.count() {
+        return Err(Error::Uncertain);
+    }
+    let old = super::descriptor(p);
+    let prior = read(old, instance).ok_or(Error::Dependencies)?;
+    if prior.boot > current.boot
+        || current.boot - prior.boot > 1
+        || prior.order > current.order
+        || prior.session > current.session
+        || old[BASE + 5] > d[BASE + 5]
+        || (prior.boot != current.boot
+            && (prior.order != current.order || prior.session != current.session))
+        || (prior.boot == current.boot && wide(old, BASE + 72) > wide(d, BASE + 72))
+        || (prev.spare && (store.staged() || old != d))
+    {
+        return Err(Error::Dependencies);
+    }
+    for i in 0..usize::from(old[BASE + 5]) {
+        if stream(old, i) != stream(d, i)
+            || wide(old, TABLE + 12 * i + 4) > wide(d, TABLE + 12 * i + 4)
+        {
+            return Err(Error::Dependencies);
+        }
+    }
+    Ok(current)
+}
+
+/// Only local registrations are bounded by this instance's high-water
+/// marks. The catalog callback must also validate any imported instance.
+pub(crate) fn covers(d: &Descriptor, head: Head, b: &atomfast_core::afm::Slot) -> bool {
+    let u64_at = |i: usize| u64::from_le_bytes(b[i..i + 8].try_into().unwrap());
+    if b[24] == 1 && atomfast_core::raw::decode(b).is_err() {
+        return false;
+    }
+    if b[..24] != d[BASE + 8..BASE + 32] {
+        return true;
+    }
+    let id = u32::from_le_bytes(b[32..36].try_into().unwrap());
+    let Some(i) = (0..usize::from(d[BASE + 5])).find(|&i| stream(d, i) == id) else {
+        return false;
+    };
+    (1..=wide(d, TABLE + 12 * i + 4)).contains(&u64_at(40))
+        && (1..=head.order).contains(&u64_at(48))
+        && (1..=head.boot).contains(&u64_at(56))
+        && (b[24] != 1 || (1..=head.session).contains(&u64_at(112)))
 }

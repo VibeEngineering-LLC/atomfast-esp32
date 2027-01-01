@@ -1,4 +1,4 @@
-//! Necessary M1CP compatibility checks, not installation authorization.
+//! Necessary M1CP and F1CP compatibility checks, not installation authorization.
 //! Caller must authenticate both complete images, targets and the descriptor
 //! offsets first. Server capabilities and migration checks remain mandatory.
 const COMPONENTS: usize = 12;
@@ -35,8 +35,22 @@ impl Descriptor {
     }
 
     pub fn parse(bytes: &[u8]) -> Result<Self, Error> {
+        Self::decode(bytes, false)
+    }
+
+    #[cfg(feature = "f1")]
+    pub fn parse_f1(bytes: &[u8]) -> Result<Self, Error> {
+        Self::decode(bytes, true)
+    }
+
+    fn decode(bytes: &[u8], local: bool) -> Result<Self, Error> {
         let b: &[u8; 256] = bytes.try_into().map_err(|_| Error::Header)?;
-        if &b[..8] != b"M1CP\x01\x00\x00\x01"
+        let magic = if local {
+            b"F1CP\x01\x00\x00\x01"
+        } else {
+            b"M1CP\x01\x00\x00\x01"
+        };
+        if &b[..8] != magic
             || b[104..108] != 1u32.to_le_bytes()
             || b[108..112] != 12u32.to_le_bytes()
         {
@@ -58,7 +72,16 @@ impl Descriptor {
         for (i, pair) in b[112..208].chunks_exact(8).enumerate() {
             let read = u32::from_le_bytes([pair[0], pair[1], pair[2], pair[3]]);
             let write = u32::from_le_bytes([pair[4], pair[5], pair[6], pair[7]]);
-            if read & !3 != 0 || !matches!(write, 1 | 2) || read & write != write {
+            if local {
+                let expected = match i {
+                    3 | 8 | 10 | 11 => 0,
+                    6 => 2,
+                    _ => 1,
+                };
+                if read != expected || write != expected {
+                    return Err(Error::Versions(i));
+                }
+            } else if read & !3 != 0 || !matches!(write, 1 | 2) || read & write != write {
                 return Err(Error::Versions(i));
             }
             components[i] = Formats { read, write };

@@ -33,6 +33,19 @@ impl Drop for Flight {
     }
 }
 
+#[cfg(feature = "f1")]
+fn missing(tag: sys::esp_gattc_cb_event_t) {
+    if tag == sys::esp_gattc_cb_event_t_ESP_GATTC_NOTIFY_EVT {
+        crate::f1_observer::live::lost(super::observed_time())
+    }
+}
+#[cfg(feature = "f1")]
+fn observation(c: &Captured) -> u64 {
+    match &c.event {
+        Callback::Data(_, frame) => frame.observed,
+        _ => 0,
+    }
+}
 static PIPE: OnceLock<Producer<Native>> = OnceLock::new();
 static ROUTE: RwLock<Option<Route>> = RwLock::new(None);
 
@@ -50,6 +63,8 @@ unsafe extern "C" fn receive(
         return;
     }
     if ptr.is_null() {
+        #[cfg(feature = "f1")]
+        missing(tag);
         tx.lost(true);
         return;
     }
@@ -72,13 +87,21 @@ unsafe extern "C" fn receive(
     let route = match ROUTE.try_read() {
         Ok(r) => *r,
         Err(_) => {
+            #[cfg(feature = "f1")]
+            missing(tag);
             tx.lost(true);
             return;
         }
     };
-    let Some(route) = route else { return };
+    let Some(route) = route else {
+        #[cfg(feature = "f1")]
+        missing(tag);
+        return;
+    };
     // SAFETY: timer has no pointer parameters. Payload is copied before return.
     let Ok(now) = u64::try_from(unsafe { sys::esp_timer_get_time() }) else {
+        #[cfg(feature = "f1")]
+        missing(tag);
         tx.lost(true);
         return;
     };
@@ -89,7 +112,12 @@ unsafe extern "C" fn receive(
             .copy_event(Some(route.session), now, interface, tag, data)
     } {
         let control = !matches!(c.event, Callback::Data(..));
-        tx.offer(Native::Event(c), control);
+        #[cfg(feature = "f1")]
+        let observed = observation(&c);
+        if !tx.try_offer(Native::Event(c), control) {
+            #[cfg(feature = "f1")]
+            crate::f1_observer::live::finish(observed, now, 0, 12, None);
+        }
     }
 }
 
@@ -109,6 +137,7 @@ pub enum Step {
     Progress,
     Event(Outcome),
     Gap {
+        at_us: u64,
         callbacks: u32,
         saturated: bool,
         control_lost: bool,
@@ -118,6 +147,8 @@ pub enum Step {
 }
 
 pub struct Radio {
+    #[cfg(feature = "f1")]
+    observed: u64,
     input: Consumer<Native>,
     state: State,
     attempt: Option<(Session, Peer, Client)>,
@@ -139,6 +170,8 @@ impl Radio {
         accepted(unsafe { sys::esp_ble_gattc_register_callback(Some(receive)) })?;
         Ok(Self {
             input,
+            #[cfg(feature = "f1")]
+            observed: 0,
             state: State::Idle,
             attempt: None,
             retry: None,
@@ -198,14 +231,16 @@ impl Radio {
         if rx.owns(*session) {
             match rx.tick(now_us) {
                 Ok(update) if update.gap_after.is_some() => {
-                    return Step::Event(Outcome::Journal(update))
+                    return Step::Event(Outcome::Journal(update, now_us))
                 }
                 Ok(_) => {}
                 Err(_) => return self.fail(Error::Unexpected),
             }
         }
         let action = if rx.owns(*session) {
-            client.watchdog(now_us)
+            let cmd=client.watchdog(now_us);
+            if cmd==crate::gatt::Command::Close {crate::idf_f1_start::report(format_args!("GATT watchdog at_us={now_us}"));}
+            cmd
         } else {
             client.invalidate(*session)
         };
@@ -255,6 +290,7 @@ impl Radio {
                     self.state = State::Fault;
                 }
                 return Step::Gap {
+                    at_us: now_us,
                     callbacks,
                     saturated,
                     control_lost,
@@ -262,6 +298,19 @@ impl Radio {
             }
             Read::Item(v) => v,
         };
+        #[cfg(feature = "f1")]
+        if let Native::Event(c) = &input {
+            if !matches!(self.state, State::Live(_))
+                || self.attempt.as_ref().map(|a| a.0) != Some(c.session)
+            {
+                crate::f1_observer::live::finish(observation(c), now_us, 0, 12, None);
+            }
+        }
+        if let Native::Event(c)=&input {
+            if let Some((stage,status,reason))=c.trace {
+                crate::idf_f1_start::report(format_args!("GATT {stage} status={status} reason={reason} at_us={}",c.at_us));
+            }
+        }
         let Some((session, peer, client)) = self.attempt.as_mut() else {
             return Step::Progress;
         };
@@ -280,7 +329,12 @@ impl Radio {
                     Err(_) => return self.fail(Error::Unexpected),
                 }
                 self.state = State::Live(port);
-                if port.open().is_err() {
+                #[cfg(feature = "f1-local")]
+                if let Some(at) = crate::idf_f1_start::now() {
+                    crate::idf_f1_start::try_report(format_args!("GATT attempt at_us={at}"));
+                }
+                if let Err(e)=port.open() {
+                    crate::idf_f1_start::report(format_args!("GATT open request {e:?}"));
                     let timer = client.schedule_after_end(rx, session, None, now_us);
                     return self.release(port, timer);
                 }
@@ -288,7 +342,15 @@ impl Radio {
             }
             (State::Live(port), Native::Event(c)) if c.session == session => {
                 let port = *port;
+                #[cfg(feature = "f1")]
+                let observed = observation(&c);
                 let result = port.consume(client, rx, c);
+                #[cfg(feature = "f1")]
+                if matches!(result, Outcome::Journal(..)) && client.owns(session, *peer) {
+                    self.observed = observed;
+                } else {
+                    crate::f1_observer::live::finish(observed, now_us, 0, 12, None);
+                }
                 if let Outcome::Retry(timer) = result {
                     return self.release(port, Some(timer));
                 }
@@ -324,6 +386,23 @@ impl crate::radio_task::Driver for Radio {
     ) -> Result<(), Error> {
         Radio::start(self, rx, s, peer, client)
     }
+    fn recover(&mut self, session: Session) -> crate::supervisor::Dispatch {
+        use crate::supervisor::Dispatch::*;
+        let (Some((owner, peer, client)), State::Live(port)) = (&self.attempt, &self.state) else {
+            return Skipped;
+        };
+        if *owner != session || !client.owns(session, *peer) {
+            return Skipped;
+        }
+        let Some(conn) = client.connection() else {
+            return Skipped;
+        };
+        // Keep the client valid until the normal disconnect and drain path.
+        match port.execute(conn, crate::gatt::Command::Close) {
+            Ok(_) => Submitted,
+            Err(_) => Rejected,
+        }
+    }
     fn close(&mut self, session: Session) -> Result<bool, Error> {
         let Some((owner, peer, client)) = self.attempt.as_mut() else {
             return Err(Error::Unexpected);
@@ -346,6 +425,10 @@ impl crate::radio_task::Driver for Radio {
         port.execute(conn, crate::gatt::Command::Close)?;
         Ok(true)
     }
+    #[cfg(feature = "f1")]
+    fn take_observation(&mut self) -> u64 {
+        core::mem::take(&mut self.observed)
+    }
     fn poll(&mut self, rx: &mut Receiver) -> Result<crate::radio_task::Signal, Error> {
         use crate::radio_task::Signal;
         Ok(match Radio::poll(self, rx) {
@@ -354,12 +437,14 @@ impl crate::radio_task::Driver for Radio {
             Step::Progress | Step::Event(Outcome::Pending | Outcome::Ignored) => Signal::Progress,
             Step::Event(Outcome::Power(level)) => Signal::Power(level),
             Step::Event(Outcome::Subscribed) => Signal::Subscribed,
-            Step::Event(Outcome::Journal(u)) => Signal::Update(u),
+            Step::Event(Outcome::Journal(u, at)) => Signal::Update(u, at),
             Step::Gap {
+                at_us,
                 callbacks,
                 saturated,
                 control_lost,
             } => Signal::Gap {
+                at_us,
                 callbacks,
                 saturated,
                 control_lost,

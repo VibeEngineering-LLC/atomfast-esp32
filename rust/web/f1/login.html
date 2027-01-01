@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="ru"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>AtomFast</title>
+<meta name="referrer" content="same-origin">
+<link rel="stylesheet" href="/login.css">
+<script src="/login.js" defer></script></head>
+<body><main>
+<div class="logo"><i aria-hidden="true"></i>AtomFast <b>Gateway</b></div>
+<nav id="tabs" aria-label="Разделы шлюза" hidden>
+<div class="seg"><button id="toMeasure">Измерения</button><button id="toHistory">История</button><button id="toWifi">Wi-Fi</button></div>
+</nav>
+<div id="measure" hidden>
+  <section class="card mbboard" id="mbBoard" aria-label="Прибор">
+    <div class="mbhead"><div class="mbtitle" id="mbTitle"></div>
+    <div class="mbrate"><span class="mbval" id="mbRate">—</span><span class="mbunit">мкЗв/ч</span><span class="mbeps" id="mbEps"></span></div>
+    <div class="mbsub" id="mbSub"></div></div>
+    <div class="mbtiles">
+      <div class="mbtile"><span class="mbk">Импульсы за 2 с</span><span class="mbv" id="mbCounts">—</span></div>
+      <div class="mbtile"><span class="mbk">Счёт, имп/с</span><span class="mbv" id="mbCps">—</span></div>
+      <div class="mbtile"><span class="mbk">Доза, мЗв</span><span class="mbv" id="mbDose">—</span></div>
+    </div>
+    
+<p class="meta" id="extra"></p>
+</section>
+<section class="card">
+<div class="toolbar"><h2>Замеры</h2><button id="refresh">Обновить</button></div>
+<p id="phase" role="status"></p>
+<div id="results" hidden>
+    <label class="fld">Запуск<select id="msRun"></select></label>
+    <div id="msRunInfo" class="hint"></div>
+    <div id="msSum"></div>
+
+<div id="sparks" class="mbspark" hidden><svg id="mbSpark" viewBox="0 0 300 48" preserveAspectRatio="none" role="img" aria-label="Результаты замеров по порядку, мкЗв/ч"><path id="mbSparkPath" d="" fill="none" stroke="currentColor" stroke-width="1.5"/></svg></div>
+
+<p id="msPlotNote"></p>
+<div class="tblwrap"><table class="mstbl" aria-label="Попытки"><thead><tr><th>№ / попытка</th><th>мкЗв/ч</th><th>имп/с</th><th>Импульсы</th><th>Время, с</th><th>Пропуски</th><th>Статус</th></tr></thead><tbody id="attempts"></tbody></table></div>
+<button id="resultsCsv">CSV показанных попыток</button>
+</div></section>
+</div>
+<div id="history" hidden>
+<section class="card chartcard" aria-label="График">
+    <div class="toolbar" role="toolbar" aria-label="Управление графиком">
+
+<h2>История</h2><button id="recent">Последние</button>
+<button id="older" disabled>Раньше</button><button id="newer" disabled>Позже</button>
+</div>
+<p id="page" role="status"></p>
+<div id="readings" hidden>
+<div class="controls">
+<label>Ряд<select id="group"></select></label>
+<label>Величина<select id="metric">
+<option value="rate_usvh">Мощность дозы, мкЗв/ч</option><option value="cps">Счёт, имп/с</option><option value="pulses_2s">Импульсы за 2 с</option><option value="dose_msv">Доза, мЗв</option><option value="battery_pct">Заряд, %</option><option value="temp_c">Температура, °C</option>
+</select></label></div>
+    <div class="chart-wrap" id="chartWrap">
+      <canvas id="chart" role="img" aria-label="График измерений"></canvas>
+    </div>
+    <div class="summary" id="summary"></div>
+
+<div class="tblwrap"><table class="mstbl" aria-label="Показания"><thead><tr><th>№</th><th>От старта, с</th><th>мкЗв/ч</th><th>имп/с</th><th>Имп. за 2 с</th><th>мЗв</th><th>%</th><th>°C</th><th>UTC</th><th>Ред.</th></tr></thead><tbody id="rows"></tbody></table></div>
+</div>
+<p id="gaps"></p><button id="csv" disabled>CSV страницы · все ряды</button>
+</section>
+</div>
+
+<form id="network" method="post" autocomplete="off">
+<h1>Подключение к Wi-Fi</h1>
+<div class="scan"><p role="status" id="scanStatus">Поиск сетей…</p><button type="button" id="rescan" disabled>Обновить</button></div>
+<div class="nets" id="nets"></div>
+<p>Выберите сеть или введите название вручную, если сеть скрыта.</p>
+<label for="ssid">Название сети</label>
+<input id="ssid" maxlength="32" required autocapitalize="none" autocorrect="off" spellcheck="false" autocomplete="off" placeholder="WiFi-сеть (SSID)">
+<label for="pass">Пароль сети</label>
+<input id="pass" maxlength="64" autocomplete="off" type="password" placeholder="Пароль">
+<p id="security">Для открытой сети оставьте пароль пустым.</p>
+<button id="save" disabled>Сохранить и перезапустить</button>
+
+</form>
+<p id="result" role="status" aria-live="polite">Для настройки нужен JavaScript.</p>
+</main></body></html>

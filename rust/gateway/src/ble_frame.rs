@@ -9,6 +9,8 @@ pub struct Frame {
     pub session: Session,
     pub at_us: u64,
     pub handle: u16,
+    #[cfg(all(feature = "f1", target_os = "espidf"))]
+    pub(crate) observed: u64,
     payload: Option<[u8; 13]>,
 }
 
@@ -20,6 +22,8 @@ impl Frame {
             session,
             at_us,
             handle,
+            #[cfg(all(feature = "f1", target_os = "espidf"))]
+            observed: 0,
             payload: value.try_into().ok(),
         }
     }

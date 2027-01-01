@@ -1,0 +1,34 @@
+use vstd::prelude::*;
+verus! {
+
+spec fn limit(m: Mode) -> int {
+    if m == Mode::Inspect { 119 } else { 535 }
+}
+
+spec fn step(old_w: &Window, w: &Window, t: u64, b: u8) -> bool {
+    let running = !old_w.closed && t >= old_w.last_us;
+    let room = old_w.len < limit(old_w.mode);
+    let append = running && room && t < 500000;
+    w.mode == old_w.mode &&
+    w.last_us == (if running { t } else { old_w.last_us }) &&
+    w.closed == (!running || (!room && t < 500000)) &&
+    w.len == old_w.len + (if append { 1int } else { 0int }) &&
+    w.len <= limit(w.mode) &&
+    w.buf@ == (if append { old_w.buf@.update(old_w.len as int, b) } else { old_w.buf@ })
+}
+
+spec fn finish_step(o: &Window, w: &Window, t: u64, r: Decision<'_>) -> bool {
+    let open = !o.closed && t >= 500000 && t >= o.last_us;
+    w.closed && w.len == o.len && w.mode == o.mode && w.last_us == o.last_us && w.buf@ == o.buf@ &&
+    (if !open { r == Decision::Stop }
+     else if o.len == limit(o.mode) {
+         match r {
+             Decision::Verify(s) => s@ == o.buf@.subrange(0, o.len as int),
+             _ => false,
+         }
+     } else if o.mode == Mode::Inspect && o.len == 0 { r == Decision::Normal }
+     else { r == Decision::Stop })
+}
+
+// WINDOW
+}

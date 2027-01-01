@@ -1,6 +1,7 @@
 //! Single owner for the committed selection, GATT driver and journal handoff.
 //! Run one non-blocking step per scheduler turn. Never infer a durable entry
 //! from receipt of a radio packet or from a failed storage call.
+use crate::supervisor::Dispatch;
 use crate::{
     ble::Receiver,
     config::{self, BleConfig, Selection, Write},
@@ -17,8 +18,9 @@ pub enum Signal {
     Progress,
     Subscribed,
     Power(u32),
-    Update(Update),
+    Update(Update, u64),
     Gap {
+        at_us: u64,
         callbacks: u32,
         saturated: bool,
         control_lost: bool,
@@ -26,6 +28,10 @@ pub enum Signal {
     Released(Option<RetryTimer>),
 }
 pub trait Driver {
+    #[cfg(feature = "f1")]
+    fn take_observation(&mut self) -> u64 {
+        0
+    }
     type Error;
     fn start(
         &mut self,
@@ -37,6 +43,10 @@ pub trait Driver {
     /// Request closure of exactly this session. False while no connection
     /// handle exists or unregister is underway. Only Released permits reuse.
     fn close(&mut self, session: Session) -> Result<bool, Self::Error>;
+    /// Graceful disconnect only. Keep queued notifications deliverable.
+    fn recover(&mut self, _session: Session) -> Dispatch {
+        Dispatch::Skipped
+    }
     /// Released requires completed unregister and a drained queue.
     fn poll(&mut self, rx: &mut Receiver) -> Result<Signal, Self::Error>;
 }
@@ -51,8 +61,11 @@ pub enum Record {
 }
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Pending {
+    #[cfg(feature = "f1")]
+    pub observed: u64,
     /// Local handoff number, never the persisted series sequence.
     pub ticket: u64,
+    pub at_us: u64,
     pub session: Session,
     pub record: Record,
 }
@@ -101,8 +114,17 @@ pub struct Task<D> {
     candidate: Option<(Write, Option<Peer>)>,
     live: Option<Session>,
     retry: Option<RetryTimer>,
+    empty_releases:u8,
+    had_reading:bool,
     pending: Option<Pending>,
+    // The receiver clears its session on disconnect. Keep the last durable
+    // time boundary separately until the selection actually changes.
+    boundary: Option<Reading>,
+    reported: bool,
+    received: u64,
+    rejected: u64,
     ticket: u64,
+    busy: bool,
     stopped: bool,
 }
 fn valid(peer: Option<Peer>) -> bool {
@@ -128,10 +150,20 @@ impl<D: Driver> Task<D> {
             candidate: None,
             live: None,
             retry: None,
+            empty_releases:0,had_reading:false,
             pending: None,
+            boundary: None,
+            reported: false,
+            received: 0,
+            rejected: 0,
             ticket: 0,
+            busy: false,
             stopped: false,
         })
+    }
+    #[cfg(feature = "f1")]
+    pub(crate) fn observer_session(&self) -> Option<Session> {
+        self.live
     }
     pub(crate) fn pending(&self) -> Option<Pending> {
         self.pending.filter(|_| !self.confirming())
@@ -148,6 +180,19 @@ impl<D: Driver> Task<D> {
                     ..
                 })
             )
+    }
+    pub fn recover_busy(&mut self) -> Dispatch {
+        if !core::mem::take(&mut self.busy)
+            || self.stopped
+            || self.trial.is_some()
+            || self.candidate.is_some()
+            || self.pending.is_some()
+            || self.closing.is_some()
+        {
+            return Dispatch::Skipped;
+        }
+        self.live
+            .map_or(Dispatch::Skipped, |s| self.driver.recover(s))
     }
     pub(crate) fn request_close(&mut self) -> bool {
         if self.live.is_none()
@@ -200,6 +245,10 @@ impl<D: Driver> Task<D> {
         if !self.scan_allowed() {
             return Err(Error::Config(config::Error::Busy));
         }
+        #[cfg(feature = "f1")]
+        if peer.address != crate::idf_f1_start::PEER || peer.address_type != 0 {
+            return Err(Error::Config(config::Error::Busy));
+        }
         let write = self.begin(self.selection().revision, Some(peer))?;
         self.candidate = None;
         let mut rx = Receiver::default();
@@ -230,6 +279,8 @@ impl<D: Driver> Task<D> {
             .ok_or(Error::Unexpected)?;
         self.config.finish(w, true).map_err(Error::Config)?;
         *self.config.receiver() = t.rx;
+        self.boundary = None;
+        self.reported = false;
         self.peer = Some(t.peer);
         self.lost = None;
         Ok(())
@@ -263,6 +314,8 @@ impl<D: Driver> Task<D> {
         self.candidate = None;
         match self.config.finish(w, committed) {
             Ok(sel) => {
+                self.boundary = None;
+                self.reported = false;
                 self.peer = peer;
                 self.retry = None;
                 Ok(sel)
@@ -290,13 +343,28 @@ impl<D: Driver> Task<D> {
     }
     /// Called only after the writer durably accounts for this ticket.
     pub fn acknowledge(&mut self, ticket: u64) -> bool {
-        if !self.pending().is_some_and(|p| p.ticket == ticket) {
+        let Some(p) = self.pending().filter(|p| p.ticket == ticket) else {
             return false;
+        };
+        if let Record::Update(u) = p.record {
+            if let atomfast_core::ledger::Arrival::Reading(r, _) = u.arrival {
+                #[cfg(all(feature="f1-local",target_os="espidf"))]
+                if self.subscribed && !self.had_reading {
+                    crate::idf_f1_start::try_report(format_args!("GATT first_reading at_us={}",r.at_us));
+                }
+                self.had_reading=true;
+                self.empty_releases=0;
+                self.boundary = Some(r);
+                self.reported = false;
+            } else if u.gap_after.is_some() {
+                self.reported = true
+            }
         }
         self.pending = None;
         true
     }
     pub fn poll(&mut self, now: u64) -> Result<Action, Error<D::Error>> {
+        self.busy = false;
         if let Some(p) = self.pending() {
             return Ok(Action::Persist(p));
         }
@@ -312,7 +380,48 @@ impl<D: Driver> Task<D> {
         }
         result
     }
+    pub(crate) fn snapshot(&self, now: u64) -> crate::http::Ble {
+        let last = self.latest();
+        let connected = self.status(now).1.is_some()
+            && self.trial.is_none()
+            && self.closing.is_none()
+            && !self.stopped;
+        crate::http::Ble {
+            peer: self.committed_peer(),
+            connected,
+            received: self.received,
+            rejected: self.rejected,
+            last,
+            current: connected && last.is_some_and(|r| Some(r.session) == self.live),
+        }
+    }
+    pub fn latest(&self) -> Option<Reading> {
+        self.boundary.filter(|r| {
+            self.selection().device == Some(r.session.device)
+                && self.selection().revision == r.session.selection
+        })
+    }
+    fn overdue(&self, now: u64) -> Option<Reading> {
+        self.latest().filter(|r| {
+            !self.reported && self.trial.is_none() && now.saturating_sub(r.at_us) > STALE_US
+        })
+    }
+    fn report_timer(&mut self, now: u64, last: Reading) -> Result<Action, Error<D::Error>> {
+        self.enqueue(
+            last.session,
+            now,
+            Record::Update(Update {
+                arrival: atomfast_core::ledger::Arrival::Timer,
+                gap_after: Some(last),
+            }),
+        )
+    }
     fn advance(&mut self, now: u64) -> Result<Action, Error<D::Error>> {
+        if self.live.is_none() && self.candidate.is_none() {
+            if let Some(last) = self.overdue(now) {
+                return self.report_timer(now, last);
+            }
+        }
         let target = self.trial.as_ref().map(|v| v.peer).or(self.peer);
         let rx = match &mut self.trial {
             Some(t) => &mut t.rx,
@@ -338,6 +447,8 @@ impl<D: Driver> Task<D> {
             self.driver
                 .start(rx, s, peer, client)
                 .map_err(Error::Driver)?;
+            crate::idf_f1_start::report(format_args!("Plus2 opening"));
+            self.had_reading=false;
             self.live = Some(s);
             return Ok(Action::Started(s));
         };
@@ -362,12 +473,28 @@ impl<D: Driver> Task<D> {
         {
             return Err(Error::CloseTimeout);
         }
+        let at_us;
         let record = match signal {
-            Signal::Idle => return Ok(Action::Idle),
-            Signal::Busy => return Ok(Action::Busy),
+            // The driver reports Idle only after the native queue is empty.
+            // Busy and Progress never advance the journal watermark.
+            Signal::Idle => {
+                if let Some(last) = self.overdue(now) {
+                    return self.report_timer(now, last);
+                }
+                return Ok(Action::Idle);
+            }
+            Signal::Busy => {
+                self.busy = true;
+                return Ok(Action::Busy);
+            }
             Signal::Progress => return Ok(Action::Progress),
-            Signal::Power(level) => return Ok(Action::Power(level)),
+            Signal::Power(level) => {
+                #[cfg(all(feature="f1-local",target_os="espidf"))]
+                crate::idf_f1_start::try_report(format_args!("GATT power_index={level}"));
+                return Ok(Action::Power(level));
+            }
             Signal::Subscribed => {
+                crate::idf_f1_start::report(format_args!("subscribed"));
                 self.subscribed = true;
                 if self.trial.is_none() {
                     self.lost = None;
@@ -375,6 +502,7 @@ impl<D: Driver> Task<D> {
                 return Ok(Action::Subscribed);
             }
             Signal::Released(timer) => {
+                crate::idf_f1_start::report(format_args!("released"));
                 if rx.owns(session) {
                     return Err(Error::Unexpected);
                 }
@@ -390,15 +518,20 @@ impl<D: Driver> Task<D> {
                 }
                 self.lost.get_or_insert(now);
                 if !switching && self.config.active().revision == session.selection {
-                    self.retry = Some(timer.ok_or(Error::Unexpected)?);
+                    let t=timer.ok_or(Error::Unexpected)?;
+                    if !self.had_reading {self.empty_releases=self.empty_releases.saturating_add(1);}
+                    crate::idf_f1_start::report(format_args!("retry empty={} due_us={}",self.empty_releases,t.deadline_us()));
+                    self.retry=Some(t);
                 }
                 return Ok(Action::Released);
             }
             Signal::Gap {
+                at_us: time,
                 callbacks,
                 saturated,
                 control_lost,
             } => {
+                at_us = time;
                 self.stopped = control_lost;
                 Record::Overflow {
                     callbacks,
@@ -406,14 +539,62 @@ impl<D: Driver> Task<D> {
                     control_lost,
                 }
             }
-            Signal::Update(u) => Record::Update(u),
+            Signal::Update(mut u, time) => {
+                use atomfast_core::ledger::Arrival;
+                if !matches!(u.arrival, Arrival::Timer) {
+                    self.received = self.received.saturating_add(1);
+                    if matches!(u.arrival, Arrival::Rejected(_)) {
+                        self.rejected = self.rejected.saturating_add(1)
+                    }
+                }
+                if u.gap_after.is_none()
+                    && matches!(u.arrival, atomfast_core::ledger::Arrival::Reading(..))
+                {
+                    u.gap_after = self.overdue(time);
+                }
+                at_us = time;
+                Record::Update(u)
+            }
         };
+        self.enqueue(session, at_us, record)
+    }
+    fn enqueue(
+        &mut self,
+        session: Session,
+        at_us: u64,
+        record: Record,
+    ) -> Result<Action, Error<D::Error>> {
         self.ticket = self.ticket.checked_add(1).ok_or(Error::Exhausted)?;
         let p = Pending {
+            #[cfg(feature = "f1")]
+            observed: self.driver.take_observation(),
+            at_us,
             ticket: self.ticket,
             session,
             record,
         };
+
+        #[cfg(feature = "f1")]
+        {
+            use atomfast_core::ledger::Arrival;
+            use crate::idf_f1_start::{Hex,PEER,report};
+            let target=Peer{address:PEER,address_type:0};
+            if let Some(t)=self.trial.as_ref() {
+                if t.peer!=target || !t.rx.owns(session) || session.device!=target.device() {return Err(Error::Unexpected);}
+            }
+            match record {
+                Record::Update(Update{arrival:Arrival::Reading(r,_),..})=>{
+                    if !self.subscribed || r.session!=session || session.device!=target.device()
+                        || self.trial.as_ref().is_some_and(|t| t.rx.current().last()!=Some(r)) {
+                        return Err(Error::Unexpected);
+                    }
+                    report(format_args!("RX ticket={} raw={}",p.ticket,Hex(r.value.raw)));
+                }
+                Record::Update(Update{arrival:Arrival::Rejected(_),..})=>report(format_args!("rejected={}",self.rejected)),
+                Record::Overflow{callbacks,..}=>report(format_args!("overflow={callbacks}")),
+                _=>()
+            }
+        }
         self.pending = Some(p);
         if self.confirming() {
             Ok(Action::Confirm(p.ticket))
@@ -441,5 +622,26 @@ impl<D: Driver> Task<D> {
             && self.pending.is_none()
             && self.candidate.is_none()
             && !self.stopped
+    }
+}
+
+impl Pending {
+    pub(crate) fn coverage_fault(&self) -> Option<bool> {
+        use crate::radio_task::Record;
+        use atomfast_core::{
+            decoder::DecodeError::*,
+            ledger::{Arrival, Update},
+        };
+        match self.record {
+            Record::Overflow { .. } => Some(true),
+            Record::Update(Update {
+                arrival:
+                    Arrival::Rejected(
+                        UnsupportedFormat | WrongLength | InvalidRate | OverRange | InvalidDose,
+                    ),
+                ..
+            }) => Some(false),
+            _ => None,
+        }
     }
 }

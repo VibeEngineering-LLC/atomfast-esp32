@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="ru" data-page="measure"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Измерения · AtomFast Gateway</title>
+<script src="/theme.js?v=fd84760e7c2749efc775"></script>
+<link rel="icon" href="/icon.svg?v=41d88f9aae6097e70904" type="image/svg+xml">
+<link rel="stylesheet" href="/ui-theme.css?v=380876481e22dcb2cb45"><link rel="stylesheet" href="/measure.css?v=d0204c47c3906af8639b">
+<script type="module" src="/measure.js?v=1116cae691da8ad0954a"></script></head>
+<body>
+<header class="hd"><a class="brand" href="/"><span class="logo"><i></i><b></b></span><span>AtomFast <span class="ac">Gateway</span></span></a>
+<button id="theme" class="chip" aria-label="Сменить тему" title="Сменить тему"><span data-i="sun-moon" aria-hidden="true"></span></button>
+<button id="openMenu" aria-label="Открыть меню" aria-expanded="false" aria-controls="drawer"><span data-i="menu" aria-hidden="true"></span></button></header>
+<div class="navline"><nav id="mainNav" class="tabs" aria-label="Разделы"><a href="/">Главная</a><a href="/readings">Показания</a><a href="/measure" aria-current="page">Измерения</a><a href="/system">Система</a></nav><span class="utc" title="Время шлюза, UTC"><b id="stamp">—</b> UTC</span><span id="pill" class="pill" role="status">Подключение…</span></div>
+<dialog id="drawer" aria-label="Навигация"><button id="closeMenu" aria-label="Закрыть меню"><span data-i="x" aria-hidden="true"></span></button></dialog>
+<main class="wrap" data-view="measure">
+<h1>Измерения</h1><noscript>Для управления замерами включите JavaScript.</noscript>
+<div id="message" role="alert" hidden></div>
+<section class="card mbboard" hidden id="live">
+<h2 id="phase"></h2>
+<div class="mbrate"><span class="mbval" id="rate">—</span><span class="mbunit">мкЗв/ч</span><span class="mbeps" id="epsilon"></span></div>
+<div class="mbtiles">
+<div class="mbtile"><span class="mbk">Импульсов</span><strong class="mbv" id="counts">—</strong></div>
+<div class="mbtile"><span class="mbk">Ср. имп/с</span><strong class="mbv" id="speed">—</strong></div>
+<div class="mbtile"><span class="mbk">Живое время, с</span><strong class="mbv" id="seconds">—</strong></div></div>
+<div class="row"><button class="btn" id="pause">Пауза</button><button class="btn" id="resume">Продолжить</button><button class="btn warn" id="stop">Стоп</button></div>
+</section>
+<section class="card" id="msNewCard">
+<div class="mstitle"><h2>Новый замер</h2>
+<div id="modes" class="seg" role="group" aria-label="Режим">
+<button data-mode="single" aria-pressed="true">Разовое</button><button data-mode="series" aria-pressed="false">Серия</button><button data-mode="journal" aria-pressed="false">Из журнала</button></div></div>
+<form id="plan" class="form msform">
+<input type="hidden" name="mode" value="single">
+<fieldset class="msgroup"><legend>Когда остановить</legend>
+<div class="seg" id="stops"><button type="button" data-stop="time" aria-pressed="true">По времени</button><button type="button" data-stop="sigma" aria-pressed="false">По погрешности</button></div>
+<input type="hidden" name="stop_mode" value="time">
+<div class="msgrp" id="duration">
+<label class="fld"><input name="hours" type="number" min="0" max="1000" value="0" required>ч</label>
+<label class="fld"><input name="minutes" type="number" min="0" max="59" value="1" required>мин</label>
+<label class="fld"><input name="seconds" type="number" min="0" max="59" value="0" required>с</label></div>
+<div class="msgrp" id="precision" hidden>
+<label class="fld"><input name="eps_pct" type="number" min="0.1" max="50" step="0.01" value="1" required>Погрешность, %</label>
+<label class="fld"><input name="t_min_s" type="number" min="1" max="3600000" value="10" required>Не менее, с</label>
+<label class="fld"><input name="t_max_s" type="number" min="1" max="3600000" value="3600" required>Предел, с</label></div>
+<div class="msgrp" id="series" hidden>
+<label class="fld"><input name="n" type="number" min="1" max="1000" value="3" required>Число измерений</label>
+<label class="fld"><input name="pause_s" type="number" min="0" max="3600000" value="0" required>Пауза между окнами, с</label>
+<label><input type="checkbox" name="endless"> Непрерывно до остановки или заполнения журнала</label></div>
+</fieldset>
+<details class="more"><summary>Дополнительно</summary>
+<div class="msgrp">
+<label class="fld">Старт<select name="start_mode"><option value="now">Сразу</option><option value="at">В указанное время</option><option value="delay">Через заданное время</option></select></label>
+<label class="fld" id="at" hidden>Местное время<input type="datetime-local" name="start_at" step="1" required></label>
+<label class="fld" id="delay" hidden>Через, с<input type="number" name="delay_s" value="60" min="1" max="604800" required></label>
+<label class="fld">Допустимо потерять пакетов<input type="number" name="lost_max" min="0" max="60" value="2" required></label>
+<label><input type="checkbox" name="retry_invalid" checked> Повторять недействительное измерение</label></div>
+</details>
+<div class="row"><button class="btn primary" id="start" disabled><span data-i="play" aria-hidden="true"></span>Запустить</button><span class="hint" id="clock"></span></div>
+</form>
+<form id="journal" hidden class="msform">
+<div class="msgrp"><label class="fld">С, UTC<input name="from" type="datetime-local" step="1" required></label><label class="fld">По, UTC, не включая<input name="to" type="datetime-local" step="1" required></label>
+<button class="btn primary" id="preview">Посчитать</button></div>
+<p class="hint">Шлюз использует сохранённые исходные пакеты. История останется без изменений.</p>
+<div id="review" hidden><p id="estimate"></p>
+<div class="msgrp"><label class="fld">Название, до 34 байт UTF-8<input name="title" maxlength="34"></label><button class="btn" type="button" id="save">Сохранить в результаты</button></div></div></form>
+</section>
+<section class="card" id="results">
+<div class="row"><h2 id="total">Результаты</h2><label class="fld">Запуск<select id="runs"></select></label><button class="btn" id="refresh">Обновить</button></div>
+<p id="summary" class="hint">Запрашиваем журнал…</p>
+<div hidden id="detail">
+<div class="scroll"><table><thead><tr><th>№ / попытка</th><th>Начало, UTC</th><th>Живое время, с</th><th>Импульсы</th><th>имп/с</th><th>мкЗв/ч</th><th>Погрешность, %</th><th>Потери</th><th>Итог</th></tr></thead><tbody id="rows"></tbody></table></div>
+<h3>График серии</h3>
+<label class="fld">Величина<select id="metric"><option value="cps">имп/с</option><option value="usv_h">мкЗв/ч</option><option value="counts">Импульсы</option></select></label>
+<svg id="chart" viewBox="0 0 720 154" role="img" aria-label="График по порядку попыток"></svg>
+<p id="legend" class="hint"></p>
+<details class="more"><summary>Скачать CSV</summary>
+<p>В полном CSV Rust сохранены микросекунды и качество времени. В прежнем формате начало округлено вниз до секунды, длительность включает паузы, статистика округлена.</p>
+<form id="export" class="msgrp"><label class="fld">Выборка<select id="scope"><option value="all">Весь запуск</option><option value="range">По номерам записей</option><option value="utc">По окончанию, UTC</option><option value="unknown">Без даты окончания</option></select></label>
+<label class="fld" id="lower" hidden>Первая запись<input name="first" type="text" inputmode="numeric" pattern="[0-9]+" required></label>
+<label class="fld" id="upper" hidden>Последняя запись<input name="last" type="text" inputmode="numeric" pattern="[0-9]+" required></label>
+<label class="fld" id="begin" hidden>С, UTC<input name="from" type="datetime-local" step="1" required></label>
+<label class="fld" id="end" hidden>До, UTC, не включая<input name="to" type="datetime-local" step="1" required></label>
+<button class="btn primary" id="full">CSV Rust</button><button id="legacy" class="btn">Прежний CSV</button></form>
+<p role="status" id="download"></p></details></div></section>
+</main></body></html>

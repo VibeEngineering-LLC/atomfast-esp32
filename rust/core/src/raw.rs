@@ -68,6 +68,13 @@ impl Metadata {
 }
 
 impl RawSlot {
+    /// Re-decode an archived notification without constructing a live session.
+    pub fn sample(&self) -> Option<crate::decoder::Sample> {
+        if !self.meta.valid {
+            return None;
+        }
+        crate::decoder::decode_body(self.raw).ok()
+    }
     /// Bind the exact payload and ingress time to an already accepted reading.
     /// The caller verifies the mapping of BLE tokens to persistent identifiers.
     pub fn from_reading(meta: Metadata, reading: &Reading) -> Self {

@@ -1,0 +1,27 @@
+[package]
+name = "atomfast-boot"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+resolver = "2"
+
+[features]
+f1 = ["f1-local"]
+f1-install = ["f1-local"]
+f1-local = []
+f1-fixture = []
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+atomfast-core = { path = "../core" }
+sha2 = { version = "=0.10.9", default-features = false }
+
+[profile.release]
+panic = "abort"
+opt-level = "z"
+lto = true
+codegen-units = 1

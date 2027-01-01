@@ -65,3 +65,22 @@ pub fn match_reply(
     }
     Ok(results)
 }
+
+/// A row from CALL is provisional until the server is idle again.
+pub fn direct(
+    active: Option<&Attempt>,
+    sent: &Attempt,
+    expected: &[Position],
+    data: &[u8],
+) -> Result<Option<[Option<Outcome>; MAX_ROWS]>, Error> {
+    use atomfast_core::pg;
+    let body = pg::reply(active, sent, expected.len(), data).map_err(|e| {
+        if e == pg::Error::Grant {
+            Error::NoGrant
+        } else {
+            Error::InvalidEnvelope
+        }
+    })?;
+    body.map(|v| match_reply(active, sent, expected, v))
+        .transpose()
+}

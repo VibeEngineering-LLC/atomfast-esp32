@@ -37,6 +37,7 @@ pub struct Input {
     pub event: Event,
 }
 pub trait Scanner {
+    fn telemetry(&mut self) {}
     fn configure(&mut self, epoch: u32) -> bool;
     fn start(&mut self) -> bool;
     fn stop(&mut self) -> bool;
@@ -128,6 +129,9 @@ impl<D: Driver, S: Scanner> Gateway<D, S> {
             &self.list,
             self.incomplete,
         ))
+    }
+    pub(crate) fn snapshot(&self, now: u64) -> Option<crate::http::Ble> {
+        (now >= self.now).then(|| self.task.snapshot(now))
     }
     pub fn radio(&mut self) -> Option<&mut Task<D>> {
         (self.phase == Phase::Idle).then_some(&mut self.task)
@@ -393,6 +397,7 @@ impl<D: Driver, S: Scanner> Gateway<D, S> {
     }
     pub fn poll(&mut self, now: u64) -> Result<Step, Failure<D::Error>> {
         self.clock(now).map_err(Failure::Scan)?;
+        self.scan.telemetry();
         if self.phase == Phase::Forgetting {
             return Ok(Step::Forget);
         }

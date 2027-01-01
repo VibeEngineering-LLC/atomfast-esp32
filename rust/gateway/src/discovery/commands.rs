@@ -35,7 +35,7 @@ impl Reply {
         }
         r
     }
-    fn error(status: u16, key: &'static str) -> Self {
+    pub(crate) fn error(status: u16, key: &'static str) -> Self {
         Self::build(status, format_args!(r#"{{"error":"{key}"}}"#))
     }
     fn ok() -> Self {
@@ -76,6 +76,8 @@ impl<D: Driver, S: Scanner> Gateway<D, S> {
         }
     }
     pub fn post(&mut self, now: u64, path: &str, body: &[u8], ctx: Context) -> Reply {
+        #[cfg(feature = "f1")]
+        if path.starts_with("/api/ble/") {return Reply::error(403,"bench");}
         if !ctx.csrf_verified {
             return Reply::error(403, "csrf");
         }

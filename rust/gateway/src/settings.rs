@@ -19,6 +19,7 @@ pub enum Error<E> {
     Invalid,
     Conflict,
     Exhausted,
+    CatalogFull,
     Uncertain,
 }
 impl<E> From<media::Error<E>> for Error<E> {
@@ -160,6 +161,63 @@ fn selected<F: Flash>(m: &mut Media<F>, p: &mut Page) -> Result<Option<Head>, Er
         }
     }
 }
+/// Section 16 needs both retained generations. The normal loader can ignore
+/// corruption in an inactive bank. Inventory cannot treat it as readable.
+#[cfg(not(feature = "f1-local"))]
+pub(crate) fn inspect<F: Flash>(
+    m: &mut Media<F>,
+    p: &mut Page,
+    buf: &mut [u8],
+    valid: impl Fn(&[u8]) -> bool,
+) -> Option<bool> {
+    let Some(active) = selected(m, p).ok()? else {
+        return Some(false); // selected checked both selectors and all 14 pages
+    };
+    for generation in [active.generation, active.generation - 1] {
+        if generation == 0 {
+            continue; // selected already checked the pristine other bank
+        }
+        let i = index(generation);
+        m.read(Region::Selector, (i * PAGE) as u32, p).ok()?;
+        let h = Head::selector(p, i)?;
+        if h.generation != generation || h.len > buf.len() {
+            return None;
+        }
+        for j in 0..COUNT {
+            if j < h.pages() {
+                let n = h.read(m, j, p).ok()?;
+                buf[j * BODY..j * BODY + n].copy_from_slice(&p[64..64 + n]);
+            } else {
+                m.read(Region::Config(bank(i)), (j * PAGE) as u32, p).ok()?;
+                if p.iter().any(|&v| v != 255) {
+                    return None;
+                }
+            }
+        }
+        if !valid(&buf[..h.len]) {
+            return None;
+        }
+    }
+    Some(true)
+}
+#[cfg(feature = "f1-local")]
+fn local_settings(bytes: &[u8]) -> bool {
+    bytes.len() <= crate::wifi_record::END && crate::wifi_record::decode(bytes).is_some()
+}
+
+#[cfg(all(test, feature = "f1-local"))]
+#[test]
+fn f1_rejects_nonlocal_settings_before_commit_or_load() {
+    let mut buf = [0; crate::wifi_record::END + 216];
+    let wifi = crate::wifi_record::initial();
+    buf[..wifi.len()].copy_from_slice(&wifi);
+    assert!(local_settings(&buf[..selection_record::SIZE]));
+    assert!(local_settings(&wifi));
+    assert!(!local_settings(&buf[..wifi.len() - 1]));
+    assert!(!local_settings(&buf[..wifi.len() + 1]));
+    assert!(!local_settings(&buf));
+}
+
 /// Never fall back to a previously bound peer on corrupt live data.
 /// The destination is valid only on success. A completely erased pair
 /// is distinct from a failed initial provision.
@@ -171,6 +229,10 @@ pub fn load<F: Flash>(
     let Some(h) = selected(m, p)? else {
         return Ok(None);
     };
+    #[cfg(feature = "f1-local")]
+    if h.len > crate::wifi_record::END {
+        return Err(Error::Invalid);
+    }
     if out.as_ref().is_some_and(|v| v.len() < h.len) {
         return Err(Error::Size);
     }
@@ -178,6 +240,10 @@ pub fn load<F: Flash>(
     for page in 0..h.pages() {
         let n = h.read(m, page, p)?;
         if page == 0 {
+            #[cfg(feature = "f1-local")]
+            if !local_settings(&p[64..64 + n]) {
+                return Err(Error::Invalid);
+            }
             binding = selection_record::decode(&p[64..64 + n]);
         }
         if let Some(dst) = out.as_deref_mut() {
@@ -202,6 +268,10 @@ pub fn commit<F: Flash>(
 ) -> Result<Active, Error<F::Error>> {
     if !(selection_record::SIZE..=CAPACITY).contains(&bytes.len()) {
         return Err(Error::Size);
+    }
+    #[cfg(feature = "f1-local")]
+    if !local_settings(bytes) {
+        return Err(Error::Invalid);
     }
     let (selection, peer) = selection_record::decode(bytes).ok_or(Error::Invalid)?;
     let generation = expected.checked_add(1).ok_or(Error::Exhausted)?;

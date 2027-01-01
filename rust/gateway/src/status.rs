@@ -9,9 +9,14 @@ pub(super) const WORDS: usize = 1008;
 pub(super) const PAGES: usize = SLOTS.div_ceil(WORDS);
 pub(super) const BASE: u32 = 2 + 2 + 64 + 64;
 const POOL: usize = PAGES + 16;
-// 0..80 header, 80..194 physical permutation, 194..208 reserved,
+// 0..80 header, 80..194 physical permutation, 194..198 measurement permutation (XOR default), 198..208 local correction log link,
 // 208..1384 page generations and CRC32C, protected by the root checksum.
 pub const SIZE: usize = 208 + PAGES * 12;
+// M1ST v3 only. The high bit marks an inherited page, verified against
+// its original CRC before projecting every receipt to Unknown. A shadow
+// publication materializes that projection and clears the bit atomically.
+const INHERITED: u8 = 0x80;
+const _: () = assert!(POOL + 4 <= INHERITED as usize);
 const MAGIC: &[u8; 4] = b"M1ST";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Binding {
@@ -21,13 +26,13 @@ pub struct Binding {
     pub medium: [u8; 16],
 }
 impl Binding {
-    fn write(self, d: &mut Descriptor) {
+    pub(super) fn write(self, d: &mut Descriptor) {
         d[8..32].copy_from_slice(&self.target);
         d[32..40].copy_from_slice(&self.database_generation.to_le_bytes());
         d[40..48].copy_from_slice(&self.revision.to_le_bytes());
         d[48..64].copy_from_slice(&self.medium);
     }
-    fn matches(self, d: &Descriptor) -> bool {
+    pub(crate) fn matches(self, d: &Descriptor) -> bool {
         d[8..32] == self.target
             && d[32..40] == self.database_generation.to_le_bytes()
             && d[40..48] == self.revision.to_le_bytes()
@@ -65,7 +70,7 @@ impl Status {
         card: false,
         correction: false,
     };
-    fn word(self) -> u32 {
+    pub(crate) fn word(self) -> u32 {
         self.state as u32
             | (self.internal as u32) << 3
             | (self.card as u32) << 4
@@ -105,25 +110,57 @@ pub fn initialize(d: &mut Descriptor, b: Binding) -> bool {
     }
     true
 }
-fn valid(d: &[u8]) -> bool {
+pub(crate) fn valid(d: &[u8]) -> bool {
     if &d[..4] != MAGIC
-        || d[4] != 1
+        || !matches!(d[4], 1..=3)
+        || (d[4] >= 2
+            && (d[5] as usize != PAGES
+                || d[8..32] == [0; 24]
+                || d[32..40] == [0; 8]
+                || d[40..48] == [0; 8]))
         || d[5] as usize > PAGES
         || d[6] > 1
         || d[7] != 0
         || d[64..80] != [0; 16]
-        || d[194..208] != [0; 14]
+        || !crate::wall_page::valid_link(&d[198..208])
     {
         return false;
     }
     let mut used = 0u128;
-    for &v in &d[80..80 + POOL] {
-        if v as usize >= POOL || used & (1u128 << v) != 0 {
+    for (id, mut v) in d[80..80 + POOL]
+        .iter()
+        .copied()
+        .chain((0..4).map(|i| measure_id(d, i)))
+        .enumerate()
+    {
+        if v & INHERITED != 0 {
+            if d[4] != 3 || id >= PAGES || d[208 + id * 12..216 + id * 12] == [0; 8] {
+                return false;
+            }
+            v &= !INHERITED;
+        }
+        if v as usize >= POOL + 4 || used & (1u128 << v) != 0 {
             return false;
         }
         used |= 1u128 << v;
     }
     true
+}
+pub(super) fn measure_id(d: &[u8], i: usize) -> u8 {
+    d[194 + i] ^ ((POOL + i) as u8)
+}
+pub(super) fn location(v: u8) -> (Region, u32) {
+    if usize::from(v) >= POOL {
+        return (Region::MeasurementStatus, u32::from(v) - POOL as u32);
+    }
+    (Region::Protected, physical(v))
+}
+pub(super) fn swap_measure(d: &mut Descriptor, id: usize, n: usize) -> (Region, u32) {
+    let k = 80 + PAGES + 8 * d[6] as usize + n;
+    let spare = d[k];
+    d[k] = measure_id(d, id);
+    d[194 + id] = spare ^ ((POOL + id) as u8);
+    location(spare)
 }
 fn physical(v: u8) -> u32 {
     // Skip the two batches of four pages and the two descriptor pages.
@@ -145,16 +182,49 @@ fn load<F: Flash>(
     id: usize,
     p: &mut Page,
 ) -> Result<(), Error<F::Error>> {
-    let k = 208 + 12 * id;
-    let g = u64::from_le_bytes(d[k..k + 8].try_into().unwrap());
+    load_link(media, instance, generation, PageLink::from_map(d, id), p)
+}
+
+// Keep the reference, not a second copy of the root, while reusing the page buffer.
+struct PageLink {
+    id: usize,
+    physical: u8,
+    generation: u64,
+    crc: [u8; 4],
+}
+impl PageLink {
+    fn from_map(d: &[u8], id: usize) -> Self {
+        let k = 208 + 12 * id;
+        Self {
+            id,
+            physical: d[80 + id],
+            generation: u64::from_le_bytes(d[k..k + 8].try_into().unwrap()),
+            crc: d[k + 8..k + 12].try_into().unwrap(),
+        }
+    }
+}
+fn load_link<F: Flash>(
+    media: &mut super::Media<F>,
+    instance: [u8; 24],
+    generation: u64,
+    link: PageLink,
+    p: &mut Page,
+) -> Result<(), Error<F::Error>> {
+    let PageLink {
+        id,
+        physical,
+        generation: g,
+        crc,
+    } = link;
     if g == 0 {
-        if d[k + 8..k + 12] != [0; 4] {
+        if crc != [0; 4] {
             return Err(Error::Dependencies);
         }
         p.fill(0);
         return Ok(());
     }
-    media.read(Region::Protected, physical(d[80 + id]) * PAGE as u32, p)?;
+    let (region, sector) = location(physical & !INHERITED);
+    media.read(region, sector * PAGE as u32, p)?;
     if g > generation
         || &p[..4] != b"M1SW"
         || p[4] != 1
@@ -163,7 +233,7 @@ fn load<F: Flash>(
         || p[8..32] != instance
         || p[32..40] != g.to_le_bytes()
         || p[40..60] != [0; 20]
-        || p[60..64] != d[k + 8..k + 12]
+        || p[60..64] != crc
         || p[60..64] != afm::page_crc(p).to_le_bytes()
     {
         return Err(Error::Dependencies);
@@ -172,6 +242,12 @@ fn load<F: Flash>(
         let w = word(p, i);
         if Status::parse(w).is_none() || (id * WORDS + i >= SLOTS && w != 0) {
             return Err(Error::Dependencies);
+        }
+        if physical & INHERITED != 0 && w != 0 {
+            if w & !32 != (State::Witnessed as u32 | 8) {
+                return Err(Error::Dependencies);
+            }
+            put(p, i, (w & !7) | State::Unknown as u32);
         }
     }
     Ok(())
@@ -212,6 +288,32 @@ impl<F: Flash> Store<'_, F> {
             return Err(Error::Dependencies);
         }
         Ok(())
+    }
+    #[cfg(feature = "f1")]
+    pub(crate) fn observed_status(
+        &mut self,
+        d: &Descriptor,
+        slot: usize,
+        p: &mut Page,
+    ) -> Option<u32> {
+        if self.uncertain()
+            || slot >= SLOTS
+            || !valid(d)
+            || d[5] as usize != PAGES
+            || self.active_descriptor(p).ok()? != d
+        {
+            return None;
+        }
+        load(
+            self.media,
+            self.root.instance,
+            self.root.generation,
+            d,
+            slot / WORDS,
+            p,
+        )
+        .ok()?;
+        Status::parse(word(p, slot % WORDS)).map(Status::word)
     }
     pub fn status(
         &mut self,
@@ -254,7 +356,9 @@ impl<F: Flash> Store<'_, F> {
         p[32..40].copy_from_slice(&g.to_le_bytes());
         let crc = afm::page_crc(p).to_le_bytes();
         p[60..64].copy_from_slice(&crc);
-        self.stage(Region::Protected, physical(d[spare]), p)?;
+        let (region, sector) = location(d[spare]);
+        self.stage(region, sector, p)?;
+        d[80 + id] &= !INHERITED;
         d.swap(80 + id, spare);
         let k = 208 + 12 * id;
         d[k..k + 8].copy_from_slice(&g.to_le_bytes());
@@ -313,6 +417,135 @@ impl<F: Flash> Store<'_, F> {
         p[64..].copy_from_slice(d);
         self.publish(next, p)
     }
+    /// M1ST v2 records the transition from an unassigned M1ID v2.
+    /// No permission, batch, receipt or medium change crosses this boundary.
+    #[cfg(not(feature = "f1-local"))]
+    pub(crate) fn assign_primary(
+        &mut self,
+        old: Binding,
+        grant: atomfast_core::pg::grant::Grant,
+        live: impl FnOnce() -> Option<u64>,
+        d: &mut Descriptor,
+        p: &mut Page,
+    ) -> Result<Binding, Error<F::Error>> {
+        if !self.settled() || old.target != [0; 24] || old.database_generation != 0 {
+            return Err(Error::Conflict);
+        }
+        self.status_root(old, d, p)?;
+        if d[4] != 1
+            || d[5] as usize != PAGES
+            || d[SIZE..super::batch::END].iter().any(|&v| v != 0)
+            || d[super::ingress_log::END..].iter().any(|&v| v != 0)
+        {
+            return Err(Error::Conflict);
+        }
+        for id in 0..PAGES {
+            let k = 208 + 12 * id;
+            if d[k..k + 12] == [0; 12] {
+                continue;
+            }
+            load(
+                self.media,
+                self.root.instance,
+                self.root.generation,
+                d,
+                id,
+                p,
+            )?;
+            for i in 0..WORDS {
+                let v = word(p, i);
+                if v != 0 && v & !32 != (State::Ready as u32 | 8) {
+                    return Err(Error::Conflict);
+                }
+            }
+        }
+        let scope = live()
+            .and_then(|now| grant.live_scope(now))
+            .ok_or(Error::Conflict)?;
+        if scope.worker != 0
+            || scope.instance != self.instance()
+            || scope.target == [0; 24]
+            || scope.generation == 0
+            || scope.revision < old.revision
+        {
+            return Err(Error::Conflict);
+        }
+        let new = Binding {
+            target: scope.target,
+            database_generation: scope.generation,
+            revision: scope.revision,
+            medium: old.medium,
+        };
+        d[4] = 2;
+        self.allow_loss_binding(new, d, p)?;
+        self.bind_events(new, d, p)?;
+        self.publish_status(d, p)?;
+        Ok(new)
+    }
+    #[cfg(not(feature = "f1-local"))]
+    pub(crate) fn change_recipient(
+        &mut self,
+        old: Binding,
+        next: atomfast_core::pg::grant::Scope,
+        grant: atomfast_core::pg::grant::Grant,
+        live: impl FnOnce() -> Option<u64>,
+        d: &mut Descriptor,
+        p: &mut Page,
+    ) -> Result<Binding, Error<F::Error>> {
+        if !self.settled()
+            || old.target == [0; 24]
+            || old.database_generation == 0
+            || next.instance != self.instance()
+            || next.worker != 0
+            || next.target == [0; 24]
+            || next.generation == 0
+            || next.revision <= old.revision
+        {
+            return Err(Error::Conflict);
+        }
+        self.status_root(old, d, p)?;
+        if d[5] as usize != PAGES
+            || d[SIZE..super::batch::END].iter().any(|&v| v != 0)
+            || d[super::ingress_log::END..].iter().any(|&v| v != 0)
+        {
+            return Err(Error::Conflict);
+        }
+        for id in 0..PAGES {
+            let k = 208 + 12 * id;
+            if d[k..k + 12] == [0; 12] {
+                continue;
+            }
+            load(
+                self.media,
+                self.root.instance,
+                self.root.generation,
+                d,
+                id,
+                p,
+            )?;
+            for i in 0..WORDS {
+                let v = word(p, i);
+                if v != 0 && v & !32 != (State::Witnessed as u32 | 8) {
+                    return Err(Error::Conflict);
+                }
+            }
+            d[80 + id] |= INHERITED;
+        }
+        if live().and_then(|t| grant.live_scope(t)) != Some(next) {
+            return Err(Error::Conflict);
+        }
+        let binding = Binding {
+            target: next.target,
+            database_generation: next.generation,
+            revision: next.revision,
+            medium: old.medium,
+        };
+        d[4] = 3;
+        self.allow_loss_binding(binding, d, p)?;
+        self.bind_events(binding, d, p)?;
+        self.publish_status(d, p)?;
+        Ok(binding)
+    }
     /// Disable use of the entire old map before touching its first page.
     pub fn begin_rebind(
         &mut self,
@@ -326,13 +559,23 @@ impl<F: Flash> Store<'_, F> {
             return Err(Error::Conflict);
         }
         self.status_root(old, d, p)?;
-        if d[5] as usize != PAGES {
+        if d[4] != 1 || d[5] as usize != PAGES {
             return Err(Error::Conflict);
         }
         if d[SIZE..super::batch::END].iter().any(|v| *v != 0) {
             return Err(Error::Conflict);
         }
-        new.write(d);
+        if d[super::ingress_log::END..].iter().any(|&b| b != 0) {
+            return Err(Error::Conflict);
+        }
+        self.allow_loss_binding(new, d, p)?;
+        // A standalone status map can precede initialization of M1NO.
+        // Only the entirely empty extension has no event binding to validate.
+        if d[SIZE..].iter().all(|&v| v == 0) {
+            new.write(d);
+        } else {
+            self.bind_events(new, d, p)?;
+        }
         d[5] = 0;
         self.publish_status(d, p)
     }
@@ -405,11 +648,46 @@ impl<F: Flash> Store<'_, F> {
         self.prepare_status(expected, b, patches, d, p)?;
         self.publish_status(d, p)
     }
+    // Use the published status of the exact victim. The shadow already
+    // describes the incoming reading and cannot prove a prior receipt.
+    pub(super) fn victim_status(
+        &mut self,
+        slot: usize,
+        p: &mut Page,
+    ) -> Result<Status, Error<F::Error>> {
+        let active = self.active_descriptor(p)?;
+        if slot >= SLOTS || !valid(active) || active[5] as usize != PAGES {
+            return Err(Error::Dependencies);
+        }
+        let bound =
+            active[8..32] != [0; 24] && active[32..40] != [0; 8] && active[40..48] != [0; 8];
+        let link = PageLink::from_map(active, slot / WORDS);
+        load_link(
+            self.media,
+            self.root.instance,
+            self.root.generation,
+            link,
+            p,
+        )?;
+        let prior = Status::parse(word(p, slot % WORDS)).ok_or(Error::Dependencies)?;
+        if !prior.internal
+            || prior.card
+            || (matches!(
+                prior.state,
+                State::Witnessed | State::Stored | State::Unknown
+            ) && !bound)
+        {
+            return Err(Error::Conflict);
+        }
+        Ok(prior)
+    }
     pub(super) fn check_edits(
         &mut self,
         d: &Descriptor,
         edits: &[super::Edit],
         p: &mut Page,
+        link: Option<[u8; 6]>,
+        interruption: Option<&super::batch::Interruption>,
     ) -> Result<(), Error<F::Error>> {
         let active = self.active_descriptor(p)?;
         if &active[..4] != MAGIC && &d[..4] != MAGIC {
@@ -417,8 +695,27 @@ impl<F: Flash> Store<'_, F> {
         }
         if !valid(active)
             || !valid(d)
-            || active[SIZE..super::batch::END] != d[SIZE..super::batch::END]
+            || match interruption {
+                Some(v) => !v.permits(active, d, edits, self.generation()),
+                None => active[SIZE..super::batch::END] != d[SIZE..super::batch::END],
+            }
+            || active[4] != d[4]
             || active[8..64] != d[8..64]
+            || active[198..208] != d[198..208]
+            || (link.is_none() && active[194..198] != d[194..198])
+            || active[super::measure_store::END..] != d[super::measure_store::END..]
+            || {
+                let range = super::ingress_log::END..super::measure_store::END;
+                match link {
+                    None => active[range.clone()] != d[range],
+                    Some(v) => {
+                        edits.len() != 1
+                            || v[0] != 1
+                            || v[1] != active[range.start + 1] ^ 1
+                            || d[range] != v
+                    }
+                }
+            }
             || active[5] as usize != PAGES
             || d[5] != active[5]
             || d[6] != active[6] ^ 1
@@ -434,13 +731,28 @@ impl<F: Flash> Store<'_, F> {
                 let spare = 80 + PAGES + 8 * active[6] as usize + n;
                 if n >= 8
                     || d[80 + id] != active[spare]
-                    || d[spare] != active[80 + id]
+                    || d[spare] != (active[80 + id] & !INHERITED)
                     || d[k..k + 8] != next.to_le_bytes()
                 {
                     return Err(Error::Dependencies);
                 }
                 changed[n] = id;
                 n += 1;
+            }
+        }
+        if link.is_some() {
+            if n != 1 {
+                return Err(Error::Dependencies);
+            }
+            let mut used = n;
+            for id in 0..4 {
+                if measure_id(active, id) != measure_id(d, id) {
+                    let spare = 80 + PAGES + 8 * active[6] as usize + used;
+                    if measure_id(d, id) != active[spare] || d[spare] != measure_id(active, id) {
+                        return Err(Error::Dependencies);
+                    }
+                    used += 1;
+                }
             }
         }
         for &id in &changed[..n] {
@@ -459,6 +771,23 @@ impl<F: Flash> Store<'_, F> {
             let s = Status::parse(word(p, slot % WORDS)).ok_or(Error::Dependencies)?;
             if !s.internal || !matches!(s.state, State::Ready | State::Exempt) {
                 return Err(Error::Dependencies);
+            }
+        }
+        if let Some(v) = interruption {
+            let mut group = None;
+            for slot in v.others() {
+                let id = slot / WORDS;
+                if !changed[..n].contains(&id) {
+                    return Err(Error::Dependencies);
+                }
+                if group != Some(id) {
+                    load(self.media, self.root.instance, next, d, id, p)?;
+                    group = Some(id);
+                }
+                let s = Status::parse(word(p, slot % WORDS)).ok_or(Error::Dependencies)?;
+                if !s.internal || s.card || s.state != State::Unknown {
+                    return Err(Error::Conflict);
+                }
             }
         }
         self.guard_held(d, edits, p)?;
@@ -480,7 +809,7 @@ impl<F: Flash> Store<'_, F> {
         p: &mut Page,
     ) -> Result<(), Error<F::Error>> {
         self.status_root(b, d, p)?;
-        if group >= PAGES || d[5] as usize != PAGES || self.staged() {
+        if group >= PAGES || d[5] as usize != PAGES {
             return Err(Error::Conflict);
         }
         load(

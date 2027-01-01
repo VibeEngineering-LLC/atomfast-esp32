@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="ru" data-page="history"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Показания · AtomFast Gateway</title>
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/ui-theme.css"><link rel="stylesheet" href="/gateway.css">
+<script type="module" src="/gateway.js"></script></head>
+<body>
+<header class="hd"><a class="brand" href="/"><span class="logo"><i></i><b></b></span><span>AtomFast <span class="ac">Gateway</span></span></a>
+<div class="chips"><span id="pill" class="pill" role="status">Подключение…</span>
+<button id="theme" class="chip">◐ Тема</button></div></header>
+<nav class="tabs" aria-label="Разделы"><a href="/">Главная</a><a href="/readings" aria-current="page">Показания</a><a href="/measure">Измерения</a><a href="/system">Система</a></nav>
+<main class="wrap"><noscript>Для работы со шлюзом включите JavaScript.</noscript><div id="message" role="alert" hidden></div>
+<section class="card"><div class="row"><h2>История показаний</h2>
+<button class="btn" id="older" disabled>Раньше</button><button class="btn" id="newer" disabled>Позже</button><button class="btn" id="recent">Последние</button></div>
+<p class="hint" id="page">Читаем локальный журнал…</p>
+<div class="row"><label>Прибор и запуск <select id="group"></select></label>
+<label>Шкала <select id="axis"><option value="mono">От включения</option><option value="utc">UTC</option></select></label>
+<label>Величина <select id="metric"><option value="rate_usvh">мкЗв/ч</option><option value="cps">имп/с</option><option value="pulses_2s">Импульсы за 2 с</option><option value="battery_pct">Заряд, %</option><option value="temp_c">Температура, °C</option></select></label></div>
+<svg id="plot" viewBox="0 0 800 225" role="img" aria-label="График показаний"></svg>
+<div class="row" id="deliveryKey">
+<span class="verified">Подтверждено</span><span class="pending">В очереди или на сверке</span>
+<span class="uncertain">Неизвестно</span><span class="conflict">Конфликт</span><span class="exempt">Не требуется</span>
+<button class="btn" id="deliveryCsv" disabled>CSV доставки</button>
+</div>
+<p id="trackNote" class="hint"></p>
+<p class="hint">Пунктир и полые точки обозначают расчётное время. Точки без даты видны на шкале от включения. Для расчёта замера выберите начало и конец на графике или в таблице.</p>
+<div class="row"><button class="btn" id="reset">Снять выделение</button><a class="btn primary" id="measure" hidden>Взять с графика</a><button class="btn" id="csv" disabled>CSV текущей таблицы</button><span id="pick"></span></div></section>
+<section class="card"><div class="row"><h2>Все приборы на странице</h2><button class="btn" id="streamCsv" disabled>CSV потока</button></div>
+<p id="streamNote" role="status"></p>
+<p class="hint">Время от включения, отдельно для каждого запуска. Цвета доставки указаны над таблицей. <strong class="evicted">Розовые отметки</strong> показывают вытеснение из памяти шлюза. Наличие копии в БД неизвестно. Номера без отметки времени есть только в списке.</p>
+<div id="streamScale"></div>
+<details><summary>Все номера и основания</summary><div class="scroll"><table><thead><tr><th>№</th><th>Источник</th><th>Запуск</th><th>мкс</th><th>Состояние</th><th>№ потери</th></tr></thead><tbody id="streamList"></tbody></table></div></details></section>
+<section class="card"><h2>Исходные пакеты</h2><div class="scroll"><table><thead><tr><th>№</th><th>От включения</th><th>Дата и время, UTC</th><th>Источник времени</th><th>мкЗв/ч</th><th>имп/с</th><th>Импульсы</th><th>Заряд, %</th><th>°C</th><th>Доставка</th></tr></thead><tbody id="rows"></tbody></table></div></section>
+</main></body></html>

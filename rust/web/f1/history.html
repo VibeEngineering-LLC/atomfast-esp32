@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="ru" data-page="history"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Показания · AtomFast Gateway</title>
+<script src="/theme.js?v=fd84760e7c2749efc775"></script>
+<link rel="icon" href="/icon.svg?v=41d88f9aae6097e70904" type="image/svg+xml">
+<link rel="stylesheet" href="/ui-theme.css?v=380876481e22dcb2cb45"><link rel="stylesheet" href="/gateway.css?v=5d89eb3f5229d1c9d082">
+<script type="module" src="/gateway.js?v=5e74af23ea8c57900b98"></script></head>
+<body>
+<header class="hd"><a class="brand" href="/"><span class="logo"><i></i><b></b></span><span>AtomFast <span class="ac">Gateway</span></span></a>
+<button id="theme" class="chip" aria-label="Сменить тему" title="Сменить тему"><span data-i="sun-moon" aria-hidden="true"></span></button>
+<button id="openMenu" aria-label="Открыть меню" aria-expanded="false" aria-controls="drawer"><span data-i="menu" aria-hidden="true"></span></button></header>
+<div class="navline"><nav id="mainNav" class="tabs" aria-label="Разделы"><a href="/">Главная</a><a href="/readings" aria-current="page">Показания</a><a href="/measure">Измерения</a><a href="/system">Система</a></nav><span class="utc" title="Время шлюза, UTC"><b id="stamp">—</b> UTC</span><span id="pill" class="pill" role="status">Подключение…</span></div>
+<dialog id="drawer" aria-label="Навигация"><button id="closeMenu" aria-label="Закрыть меню"><span data-i="x" aria-hidden="true"></span></button></dialog>
+<main class="wrap"><noscript>Для работы со шлюзом включите JavaScript.</noscript><div id="message" role="alert" hidden></div>
+<section class="reading"><h1>Показания</h1>
+<div class="hero"><div>Мощность дозы</div><strong id="rate">—</strong> мкЗв/ч
+<p><span id="state">Подключение…</span> · <span id="age">Получаем показания…</span></p></div>
+<div class="kv"><span>Накопленная доза, мЗв</span><span class="v num" id="dose">—</span></div>
+<div class="kv"><span>Скорость счёта, имп/с</span><span class="v num" id="speed">—</span></div>
+<div class="kv"><span>Импульсы за 2 с</span><span class="v num" id="count2">—</span></div>
+<div class="kv"><span>Заряд AtomFast, %</span><span class="v num" id="charge">—</span></div>
+<div class="kv"><span>Температура AtomFast, °C</span><span class="v num" id="temp">—</span></div>
+<h2>Окружающая среда</h2><div class="kv"><span><span data-i="thermometer" aria-hidden="true"></span>Температура</span><span>Нет данных</span></div><div class="kv"><span><span data-i="droplet" aria-hidden="true"></span>Влажность</span><span>Нет данных</span></div><div class="kv"><span><span data-i="cloud" aria-hidden="true"></span>CO₂</span><span>Нет данных</span></div><div class="kv"><span><span data-i="gauge" aria-hidden="true"></span>Давление</span><span>Нет данных</span></div></section>
+<a class="btn" href="/#graph">График и экспорт показаний</a>
+</main></body></html>

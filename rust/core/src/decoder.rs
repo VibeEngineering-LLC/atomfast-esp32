@@ -75,6 +75,13 @@ pub fn decode(active: Option<Session>, event: Notification<'_>) -> Result<Sample
     }
 
     let raw: [u8; 13] = event.payload.try_into().map_err(|_| WrongLength)?;
+    decode_body(raw)
+}
+
+/// Stored packets have already passed the subscription checks. Do not
+/// invent live session tokens when replaying an immutable format-1 slot.
+pub(crate) fn decode_body(raw: [u8; 13]) -> Result<Sample, DecodeError> {
+    use DecodeError::*;
     let rate_usvh = f32::from_le_bytes([raw[5], raw[6], raw[7], raw[8]]);
     if !rate_usvh.is_finite() || rate_usvh < 0.0 {
         return Err(InvalidRate);

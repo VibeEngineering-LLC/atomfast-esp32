@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="ru" data-page="system"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Система · AtomFast Gateway</title>
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/ui-theme.css"><link rel="stylesheet" href="/gateway.css">
+<script type="module" src="/gateway.js"></script></head>
+<body>
+<header class="hd"><a class="brand" href="/"><span class="logo"><i></i><b></b></span><span>AtomFast <span class="ac">Gateway</span></span></a>
+<div class="chips"><span id="pill" class="pill" role="status">Подключение…</span>
+<button id="theme" class="chip">◐ Тема</button></div></header>
+<nav class="tabs" aria-label="Разделы"><a href="/">Главная</a><a href="/readings">Показания</a><a href="/measure">Измерения</a><a href="/system" aria-current="page">Система</a></nav>
+<main class="wrap"><noscript>Для работы со шлюзом включите JavaScript.</noscript><div id="message" role="alert" hidden></div>
+<div class="grid2">
+<section class="card" id="instrument"><h2>Выбор прибора</h2>
+<div class="kv"><span>Привязка</span><span id="target">—</span></div>
+<div class="kv"><span>Bluetooth LE</span><span id="radio">—</span></div>
+<div class="row"><button id="scan" class="btn primary">Поиск приборов</button><button id="cancel" class="btn" hidden>Вернуться к выбранному</button><button id="forget" class="btn warn" disabled>Удалить привязку</button></div>
+<p id="note" class="hint"></p><div id="list" class="blecards"></div>
+<details><summary>Подключить по адресу</summary>
+<form id="manual"><label class="fld">Адрес BLE<input name="addr" maxlength="17" placeholder="AA:BB:CC:DD:EE:FF" autocomplete="off" required></label>
+<label class="fld">Тип адреса<select name="atype"><option value="0">Публичный</option><option value="1">Случайный</option></select></label>
+<button class="btn">Подключить</button></form></details>
+<p class="hint">Привязка изменится только после проверки прибора. Сохранённая история останется в журнале.</p></section>
+<div class="col"><section class="card" id="network"><h2>Подключение к Wi-Fi</h2>
+<div class="kv"><span>Соединение</span><span id="wifi">—</span></div>
+<form id="station"><label class="fld">Название сети<input name="ssid" maxlength="32" required autocomplete="off"></label>
+<label class="fld">Пароль<input type="password" name="pass" maxlength="64" autocomplete="new-password"></label>
+<button class="btn primary">Сохранить и перезапустить</button></form>
+<p class="hint">Настройка перезапустит шлюз. Адрес в новой сети может измениться.</p></section>
+<section class="card"><h2>Время</h2>
+<div class="kv"><span>Шлюз, UTC</span><span id="clock">—</span></div>
+<div class="kv"><span>Источник</span><span id="source">—</span></div>
+<div class="row"><button class="btn" id="sync">Установить время браузера</button></div></section></div></div>
+<section class="card" id="delivery" aria-labelledby="pgTitle"><h2 id="pgTitle">Передача показаний в БД</h2>
+<div class="grid2">
+<div><div class="kv"><span>Отправка</span><span id="pgState">—</span></div>
+<div class="kv"><span>Проверка связи</span><span id="pgProbe">—</span></div></div>
+<div><div class="kv"><span>Без окончательного подтверждения</span><span id="pgDebt">—</span></div>
+<div class="kv"><span>Из них приняты БД и ждут сверки</span><span id="pgStored">—</span></div></div>
+</div>
+<h3>Исходные показания в памяти шлюза</h3>
+<div class="grid2">
+<div><div class="kv"><span>Всего в памяти</span><span id="pgLocal">—</span></div>
+<div class="kv"><span>Доставка подтверждена</span><span id="pgWitnessed">—</span></div>
+<div class="kv"><span>Ожидают отправки</span><span id="pgQueued">—</span></div>
+<div class="kv"><span>В обработке</span><span id="pgSending">—</span></div></div>
+<div><div class="kv"><span>Результат неизвестен</span><span id="pgUnknown">—</span></div>
+<div class="kv"><span>Конфликт записей</span><span id="pgConflicts">—</span></div>
+<div class="kv"><span>Не требуют отправки</span><span id="pgExempt">—</span></div></div>
+</div>
+<p><a href="/readings">Показать доставку на шкале времени</a></p>
+<p class="hint">Принятые БД записи ждут независимой сверки. Вытесненные показания учтены отдельно.</p>
+<p class="banner warn show" role="status" id="pgWarning" hidden></p>
+<div class="row"><button class="btn" id="pgSetup" aria-controls="pgEditor" aria-expanded="false" hidden disabled>Настроить PostgreSQL</button>
+<button class="btn" id="pgTest" disabled>Проверить</button>
+<button class="btn primary" id="pgFlush" disabled>Отправить данные сейчас</button>
+<button class="btn primary" id="pgResume" aria-controls="pgDestination" aria-expanded="false" hidden disabled>Возобновить передачу</button>
+<button class="btn warn" id="pgDisconnect" disabled>Разорвать связь</button></div>
+<form id="pgEditor" method="post" autocomplete="off" hidden>
+<label class="fld">Сервер<input name="host" maxlength="63" pattern="[a-zA-Z0-9.\-]+" required autocapitalize="none" spellcheck="false"></label>
+<label class="fld">Порт<input name="port" type="number" min="1" max="65535" required></label>
+<label class="fld">База данных<input name="db" maxlength="31" required autocapitalize="none" spellcheck="false"></label>
+<label class="fld">Пользователь<input name="user" maxlength="31" required autocapitalize="none" spellcheck="false"></label>
+<label class="fld">Пароль<input name="pass" type="password" maxlength="63" autocomplete="new-password" aria-describedby="pgPassHint"></label>
+<p class="hint" id="pgPassHint"></p>
+<p class="hint" id="pgConfigHint">Для отправки выбраны исходные показания. После сохранения отдельно установите соединение и подтвердите получателя.</p>
+<div class="row"><button type="submit" class="btn primary" id="pgSave">Сохранить конфигурацию</button>
+<button type="button" class="btn" id="pgDiscard">Отмена</button></div></form>
+<section id="pgConflict" hidden aria-labelledby="pgConflictTitle">
+<h3 id="pgConflictTitle">Получатель изменился</h3>
+<div class="grid2">
+<div><strong>Привязанная база</strong><p id="pgPrevious"></p></div>
+<div><strong>Ответ сервера</strong><p id="pgCandidate"></p></div>
+</div>
+<p class="hint">Отмена сохранит привязку и очередь. Чтобы продолжить отправку, исправьте реквизиты и проверьте соединение.</p>
+<p class="hint" id="pgSwitchHint"></p>
+<div class="row"><button type="button" class="btn primary" id="pgConfirm" disabled>Подтвердить смену получателя</button>
+<button type="button" class="btn" id="pgReject">Отменить смену получателя</button></div>
+</section>
+<div id="pgDestination" hidden>
+<h3>Проверьте получателя</h3>
+<div class="kv"><span>Сервер и порт</span><span id="pgAddress"></span></div>
+<div class="kv"><span>База данных</span><span id="pgDatabase"></span></div>
+<div class="kv"><span>Пользователь</span><span id="pgUser"></span></div>
+<p class="hint">После проверки доступа шлюз сможет передать накопленные и новые показания.</p>
+<div class="row"><button class="btn primary" id="pgAccept" disabled>Включить передачу</button>
+<button class="btn" id="pgCancel">Отмена</button></div></div>
+<p class="hint" role="status" id="pgResult"></p></section>
+<section class="card" id="gapReport"><h2>Перерывы приёма AtomFast</h2>
+<p class="hint">Начало перерыва отмечается через 6 секунд после последнего пакета или при переполнении очереди. Время дано от включения в микросекундах. Число пропущенных показаний неизвестно.</p>
+<div class="row"><button class="btn" id="gapLoad">Показать перерывы</button><button class="btn" id="gapCsv" disabled>Сохранить CSV</button></div>
+<p role="status" id="gapNote"></p>
+<div class="scroll" id="gapRows"></div></section>
+<section class="card" id="lossReport"><h2>Вытеснения из локального журнала</h2>
+<p class="hint">Отчёт охватывает показания и события, которые шлюз заменил при заполнении памяти. Состояние копий в БД неизвестно. Время отсчитывается от запуска, в микросекундах.</p>
+<div class="row"><button class="btn" id="lossLoad">Загрузить отчёт</button><button class="btn" id="lossCsv" disabled>Сохранить CSV</button></div>
+<p id="lossNote" role="status"></p>
+<div id="lossPages" hidden>
+<div class="row"><button class="btn" id="lossPrev">Назад</button><span id="lossPage"></span><button class="btn" id="lossNext">Далее</button></div>
+<div id="lossRows"></div></div></section>
+<p role="status" id="result"></p></main></body></html>

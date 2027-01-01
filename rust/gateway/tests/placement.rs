@@ -2,13 +2,18 @@
 //! registration order. Replace complete page summaries after each write.
 
 use atomfast_core::retention::Stream::{self, Aggregate, Environment, Raw};
+use atomfast_gateway::afm_store::status::State;
 use atomfast_gateway::placement::{Entry, Index, PageSummary, Reason};
 
 fn row(stream: Stream, order: u64, confirmed: bool) -> Option<Entry> {
     Some(Entry {
         stream,
         order,
-        confirmed,
+        state: if confirmed {
+            State::Witnessed
+        } else {
+            State::Ready
+        },
     })
 }
 

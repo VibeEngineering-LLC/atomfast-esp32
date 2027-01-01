@@ -1,5 +1,6 @@
 //! ESP-IDF 5.5.7 partition boundary for the single journal owner.
 //! Never opens application, bootloader, OTA or system data for writes.
+use crate::supervisor::{Activity, LOCATION};
 use crate::{
     media::{self, Flash, Media, Partition, PAGE},
     s1,
@@ -106,21 +107,38 @@ impl Flash for Chip {
     }
     fn read(&mut self, p: Partition, offset: u32, dst: &mut [u8]) -> Result<(), Error> {
         let part = self.address(p, offset, dst.len())?;
-        // SAFETY: synchronous transfer to an exclusive checked slice.
-        check(unsafe {
-            sys::esp_partition_read(part, offset as usize, dst.as_mut_ptr().cast(), dst.len())
-        })
+        let _operation = LOCATION.enter(Activity::Read);
+        crate::flash_read::read(
+            offset as usize,
+            dst,
+            sys::ESP_ERR_NO_MEM as i32,
+            |at, buf| {
+                // SAFETY: every synchronous read is within the checked partition
+                // range and uses the exclusive destination or a private block.
+                let rc = unsafe {
+                    sys::esp_partition_read(part, at, buf.as_mut_ptr().cast(), buf.len())
+                };
+                if rc == sys::ESP_OK {
+                    Ok(())
+                } else {
+                    Err(rc)
+                }
+            },
+        )
+        .map_err(Error::Driver)
     }
     fn erase_sector(&mut self, p: Partition, offset: u32) -> Result<(), Error> {
         if offset % PAGE as u32 != 0 {
             return Err(Error::Range);
         }
         let part = self.address(p, offset, PAGE)?;
+        let _operation = LOCATION.enter(Activity::Erase);
         // SAFETY: one aligned, in-range sector in a validated data partition.
         check(unsafe { sys::esp_partition_erase_range(part, offset as usize, PAGE) })
     }
     fn program(&mut self, p: Partition, offset: u32, src: &[u8]) -> Result<(), Error> {
         let part = self.address(p, offset, src.len())?;
+        let _operation = LOCATION.enter(Activity::Program);
         // SAFETY: synchronous transfer from a checked slice. Media verifies
         // erasure before programming and reads the result back separately.
         check(unsafe {

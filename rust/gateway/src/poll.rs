@@ -1,6 +1,12 @@
 //! Fixed M1 routes. The adapter maps a verified physical identity to a token.
 //! Conversion and warm-up waits are outside these single-transfer deadlines.
 
+pub mod bmp580;
+pub mod record;
+pub mod scd43;
+pub mod sht45;
+pub mod turn;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Bus {
     Internal,
@@ -41,6 +47,9 @@ pub struct Request {
 
 #[derive(Default)]
 struct Slot {
+    sht45: Option<sht45::Cycle>,
+    scd43: Option<scd43::Cycle>,
+    bmp580: Option<bmp580::Cycle>,
     revision: Option<u64>,
     binding: Option<Binding>,
     due: u64,
@@ -111,7 +120,7 @@ impl Queue {
             binding,
             due: now,
             enabled_at: now,
-            last: None,
+            ..Slot::default()
         };
         true
     }
@@ -164,6 +173,10 @@ impl Queue {
     /// Only Accepted authorizes publication. The adapter validates identity,
     /// device status, warm-up and data integrity before reporting success.
     pub fn finish(&mut self, r: Request, now: u64, valid: bool) -> Outcome {
+        self.complete(r, now, valid, false)
+    }
+
+    fn complete(&mut self, r: Request, now: u64, valid: bool, verified: bool) -> Outcome {
         if self.pending != Some(r) || now < r.started_us {
             return Outcome::Obsolete;
         }
@@ -176,8 +189,19 @@ impl Queue {
             return Outcome::Obsolete;
         }
         let period = u64::from(r.binding.period_us.get());
+        // An active driver requires verified completion even before its
+        // first measurement has a start timestamp.
+        let (cycle_start, needs_verification) = if let Some(cycle) = &mut s.sht45 {
+            (cycle.reset(), true)
+        } else if let Some(cycle) = &mut s.scd43 {
+            (cycle.reset(), true)
+        } else if let Some(cycle) = &mut s.bmp580 {
+            (cycle.reset(), true)
+        } else {
+            (None, false)
+        };
         let late = now - r.started_us > Self::TRANSFER_US;
-        if late || !valid {
+        if late || !valid || (needs_verification && !verified) {
             s.due = now.saturating_add(period.min(5_000_000));
             return if late {
                 Outcome::Timeout
@@ -186,7 +210,7 @@ impl Queue {
             };
         }
         s.last = Some(now);
-        s.due = r.started_us.saturating_add(period);
+        s.due = cycle_start.unwrap_or(r.started_us).saturating_add(period);
         Outcome::Accepted
     }
 }

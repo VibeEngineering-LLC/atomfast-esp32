@@ -146,9 +146,43 @@ pub unsafe fn restore(p: &mut atomfast_core::afm::Page) -> Result<Runtime, BootE
     // SAFETY: settings verified above, exclusive initialization by the owner.
     let radio = unsafe { start(selection, peer) }.map_err(BootError::Stack)?;
     // SAFETY: the boot owner just enabled the host and owns GAP exclusively.
-    let gap = unsafe { crate::idf_scan::Gap::install() }.map_err(BootError::Gap)?;
+    let mut gap = unsafe { crate::idf_scan::Gap::install() }.map_err(BootError::Gap)?;
+    if let Some(saved)=peer {
+        if saved.address!=crate::idf_f1_start::PEER || saved.address_type!=0 {return Err(BootError::Binding);}
+        gap.prime(saved);
+    }
     crate::runtime::Owner::attach(crate::discovery::Gateway::new(radio, gap), media, active)
         .ok_or(BootError::Binding)
 }
 
 pub type Runtime = crate::runtime::Owner<Radio, crate::idf_scan::Gap, crate::idf_flash::Chip>;
+
+/// F02 only. No host or GAP initialization: Bluedroid opens its own
+/// read-write configuration namespace even before a peer is selected.
+/// # Safety
+/// Exclusive boot owner, verified read-only NVS image, controller idle,
+/// ESP_PHY_CALIBRATION_AND_DATA_STORAGE disabled in the linked SDK.
+#[cfg(feature = "f1-install")]
+pub unsafe fn installation_entropy() -> Result<(), Error> {
+    if option_env!("AF_F1_PHY_READONLY") != Some("1") {
+        return Err(Error::Binding);
+    }
+    let mut cfg = controller_config();
+    // SAFETY: the caller owns the static S1 layout and the idle controller.
+    unsafe {
+        crate::idf_flash::inspect_layout().map_err(Error::Layout)?;
+        if sys::esp_bt_controller_get_status()
+            != sys::esp_bt_controller_status_t_ESP_BT_CONTROLLER_STATUS_IDLE
+            || sys::esp_bluedroid_get_status()
+                != sys::esp_bluedroid_status_t_ESP_BLUEDROID_STATUS_UNINITIALIZED
+        {
+            return Err(Error::Occupied);
+        }
+        check(sys::nvs_flash_init(), Error::Nvs)?;
+        check(sys::esp_bt_controller_init(&mut cfg), Error::ControllerInit)?;
+        check(
+            sys::esp_bt_controller_enable(sys::esp_bt_mode_t_ESP_BT_MODE_BLE),
+            Error::ControllerEnable,
+        )
+    }
+}

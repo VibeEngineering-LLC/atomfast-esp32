@@ -80,10 +80,10 @@ pub fn validate(configured: u32, physical: u32) -> bool {
     for i in 0..COUNT {
         let Some(p) = expected(i) else { return false };
         if i == 7 {
-            if next != 35 * PAGE as u32 {
+            if next != crate::update::log::BASE {
                 return false;
             }
-            next += 3 * PAGE as u32;
+            next = crate::update::log::END;
         }
         if p.base != next || p.bytes == 0 || p.bytes % PAGE as u32 != 0 {
             return false;

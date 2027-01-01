@@ -127,17 +127,7 @@ impl Batch<'_> {
     fn init<E>(&self, pair: &mut Pair) -> Result<(), Error<E>> {
         let header = self.check()?;
         let count = self.positions.len();
-        for (i, p) in pair.iter_mut().enumerate() {
-            p.fill(0);
-            let d = &mut p[64..256];
-            d[..120].copy_from_slice(&header[..120]);
-            d[120] = count as u8;
-            d[122] = i as u8;
-            d[124] = 1;
-            d[125] = self.attempt.worker;
-            d[127] = count as u8;
-            d[144] = 2;
-        }
+        init_pair(pair, &header, count, self.attempt.worker);
         for (i, (h, pos)) in self.held.iter().zip(self.positions).enumerate() {
             write_row(row(pair, i), h, pos);
         }
@@ -146,68 +136,102 @@ impl Batch<'_> {
     fn compare<E>(&self, pair: &mut Pair) -> Result<Progress, Error<E>> {
         let header = self.check()?;
         let n = self.positions.len();
-        let prog = progress(&pair[0]);
-        let all = mask(n);
-        let mode = pair[0][188];
-        if !matches!(mode, 1 | 2) {
-            return Err(Error::Dependencies);
-        }
-        if prog.applied & !all != 0
-            || !match prog.phase {
-                0 | 1 => prog.applied == 0 && prog.step == 0,
-                2 => prog.applied != 0 && prog.applied != all && prog.step > 0,
-                3 => prog.applied == all && prog.step > 0,
-                _ => false,
-            }
-            || prog.step > u64::from(prog.applied.count_ones())
-        {
-            return Err(Error::Dependencies);
-        }
-        for (i, p) in pair.iter().enumerate() {
-            let d = &p[64..256];
-            if d[..120] != header[..120]
-                || d[120..128]
-                    != [
-                        n as u8,
-                        0,
-                        i as u8,
-                        0,
-                        mode,
-                        self.attempt.worker,
-                        prog.phase,
-                        n as u8,
-                    ]
-                || progress(p) != prog
-                || d[144] != 2
-                || d[145..] != [0; 47]
-                || p[START + ROW * n.saturating_sub(i * 32).min(32)..]
-                    .iter()
-                    .any(|v| *v != 0)
-            {
-                return Err(Error::Dependencies);
-            }
-        }
+        let prog = pair_progress(pair, &header, n, self.attempt.worker)?;
         for (i, (h, pos)) in self.held.iter().zip(self.positions).enumerate() {
-            let mut expected = [0; ROW];
-            write_row(&mut expected, h, pos);
-            let r = row(pair, i);
-            if !matches!(r[42], 0..=5 | 7 | 8)
-                || r[42] == 8 && pos.operation != Operation::Verify
-                || prog.phase == 0 && r[42] != 0
-            {
-                return Err(Error::Dependencies);
-            }
-            expected[42] = r[42];
-            if prog.applied & (1 << i) != 0 {
-                expected[41] = next_state(r[42], pos.operation) as u8;
-            }
-            if r != expected {
-                return Err(Error::Conflict);
-            }
+            compare_row(row(pair, i), h, pos, prog, i)?;
         }
         Ok(prog)
     }
 }
+
+#[path = "manifest_store.rs"]
+mod manifest_store;
+fn init_pair(pair: &mut Pair, header: &[u8; 128], count: usize, worker: u8) {
+    for (i, p) in pair.iter_mut().enumerate() {
+        p.fill(0);
+        let d = &mut p[64..256];
+        d[..120].copy_from_slice(&header[..120]);
+        d[120] = count as u8;
+        d[122] = i as u8;
+        d[124] = 1;
+        d[125] = worker;
+        d[127] = count as u8;
+        d[144] = 2;
+    }
+}
+fn pair_progress<E>(
+    pair: &Pair,
+    header: &[u8; 128],
+    n: usize,
+    worker: u8,
+) -> Result<Progress, Error<E>> {
+    let prog = progress(&pair[0]);
+    let all = mask(n);
+    let mode = pair[0][188];
+    if !matches!(mode, 1 | 2) {
+        return Err(Error::Dependencies);
+    }
+    if prog.applied & !all != 0
+        || !match prog.phase {
+            0 | 1 => prog.applied == 0 && prog.step == 0,
+            2 => prog.applied != 0 && prog.applied != all && prog.step > 0,
+            3 => prog.applied == all && prog.step > 0,
+            _ => false,
+        }
+        || prog.step > u64::from(prog.applied.count_ones())
+    {
+        return Err(Error::Dependencies);
+    }
+    for (i, p) in pair.iter().enumerate() {
+        let d = &p[64..256];
+        if d[..120] != header[..120]
+            || d[120..128] != [n as u8, 0, i as u8, 0, mode, worker, prog.phase, n as u8]
+            || progress(p) != prog
+            || d[144] != 2
+            || d[145..] != [0; 47]
+            || p[START + ROW * n.saturating_sub(i * 32).min(32)..]
+                .iter()
+                .any(|v| *v != 0)
+        {
+            return Err(Error::Dependencies);
+        }
+    }
+
+    Ok(prog)
+}
+fn compare_row<E>(
+    r: &[u8],
+    h: &Held<'_>,
+    pos: &Position,
+    prog: Progress,
+    i: usize,
+) -> Result<(), Error<E>> {
+    let mut expected = [0; ROW];
+    write_row(&mut expected, h, pos);
+
+    if !matches!(r[42], 0..=5 | 7 | 8)
+        || r[42] == 8 && pos.operation != Operation::Verify
+        || prog.phase == 0 && r[42] != 0
+    {
+        return Err(Error::Dependencies);
+    }
+    expected[42] = r[42];
+    if prog.applied & (1 << i) != 0 {
+        expected[41] = next_state(r[42], pos.operation) as u8;
+    }
+    if r != expected {
+        return Err(Error::Conflict);
+    }
+
+    Ok(())
+}
+
+#[path = "interruption.rs"]
+mod interruption;
+#[path = "batch_recovery.rs"]
+mod recovery;
+pub(crate) use interruption::Interruption;
+pub use recovery::BootBuffers;
 
 /// Workspace is provided by the writer, not allocated on the callback stack.
 pub struct Scratch<'a> {
@@ -219,6 +243,8 @@ pub struct Scratch<'a> {
 pub enum Action<'a> {
     /// Called only after exclusive key reservation and durable original hold.
     Reserve,
+    /// Publish local raw holds and Sending in one root (up to eight status pages).
+    Claim,
     Reply(&'a [u8]),
     Apply,
     /// Mandatory after reboot, loss of continuity, transport error or revocation.
@@ -285,13 +311,36 @@ pub(super) fn verify_links<F: Flash>(
     Ok(())
 }
 impl<F: Flash> Store<'_, F> {
+    fn stage_pair(
+        &mut self,
+        worker: u8,
+        bank: u8,
+        d: &mut Descriptor,
+        pair: &mut Pair,
+    ) -> Result<(), Error<F::Error>> {
+        let k = offset(worker);
+        let generation = self.root.successor()?.generation;
+        d[k] = bank;
+        d[k + 8..k + 16].copy_from_slice(&generation.to_le_bytes());
+        for (i, part) in pair.iter_mut().enumerate() {
+            part[..4].copy_from_slice(b"M1BT");
+            part[4..8].copy_from_slice(&[2, worker, bank, i as u8]);
+            part[8..16].copy_from_slice(&generation.to_le_bytes());
+            let crc = page_crc(part).to_le_bytes();
+            part[60..64].copy_from_slice(&crc);
+            let pos = k + 16 + 4 * i;
+            d[pos..pos + 4].copy_from_slice(&crc);
+            self.stage(Region::Protected, physical(worker, bank, i), part)?;
+        }
+        Ok(())
+    }
     fn check_original(&mut self, h: &Held<'_>, p: &mut Page) -> Result<(), Error<F::Error>> {
         self.read_page((h.slot / 21) as u16, p)?;
         let start = 64 + 192 * (h.slot % 21);
         if p[start..start + 192] != h.original[..] {
             return Err(Error::Conflict);
         }
-        Ok(())
+        self.verify_source(h.original, h.source_revision, p)
     }
     /// active is sampled from the authenticated live connection. The owner
     /// rechecks continuity and original holds at the publication boundary.
@@ -329,13 +378,13 @@ impl<F: Flash> Store<'_, F> {
             return Err(Error::Conflict);
         }
         if !abandon
-            && !matches!(action, Action::Reserve)
+            && !matches!(action, Action::Reserve | Action::Claim)
             && self.live_batches[worker as usize] != Some(b.attempt.batch_generation)
         {
             return Err(Error::Conflict);
         }
         let mut bank = 0;
-        if matches!(action, Action::Reserve) {
+        if matches!(action, Action::Reserve | Action::Claim) {
             if d[k..k + 24] != [0; 24] {
                 return Err(Error::Conflict);
             }
@@ -360,10 +409,14 @@ impl<F: Flash> Store<'_, F> {
                 }
             }
             b.init(pair)?;
-            for h in b.held {
-                self.check_original(h, p)?;
-                if self.status(b.binding, h.slot, true, d, p)?.state != State::Sending {
-                    return Err(Error::Conflict);
+            if matches!(action, Action::Claim) {
+                self.claim_local(b, patches, d, p)?;
+            } else {
+                for h in b.held {
+                    self.check_original(h, p)?;
+                    if self.status(b.binding, h.slot, true, d, p)?.state != State::Sending {
+                        return Err(Error::Conflict);
+                    }
                 }
             }
         } else {
@@ -445,24 +498,12 @@ impl<F: Flash> Store<'_, F> {
                         2
                     };
                 }
-                Action::Reserve => return Err(Error::Conflict),
+                Action::Reserve | Action::Claim => return Err(Error::Conflict),
             }
             set_progress(pair, prog);
         }
         let result = b.compare(pair)?;
-        let generation = self.root.successor()?.generation;
-        d[k] = bank;
-        d[k + 8..k + 16].copy_from_slice(&generation.to_le_bytes());
-        for (i, part) in pair.iter_mut().enumerate() {
-            part[..4].copy_from_slice(b"M1BT");
-            part[4..8].copy_from_slice(&[2, worker, bank, i as u8]);
-            part[8..16].copy_from_slice(&generation.to_le_bytes());
-            let crc = page_crc(part).to_le_bytes();
-            part[60..64].copy_from_slice(&crc);
-            let pos = k + 16 + 4 * i;
-            d[pos..pos + 4].copy_from_slice(&crc);
-            self.stage(Region::Protected, physical(worker, bank, i), part)?;
-        }
+        self.stage_pair(worker, bank, d, pair)?;
         if !authorized() {
             self.live_batches[worker as usize] = None;
             return Err(Error::Dependencies);

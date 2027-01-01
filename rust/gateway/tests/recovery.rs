@@ -1,3 +1,4 @@
+#![cfg(not(feature = "f1-local"))]
 use atomfast_gateway::update::*;
 
 struct Rig {

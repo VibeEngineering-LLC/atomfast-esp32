@@ -280,6 +280,11 @@ pub enum Event {
     Disconnect,
     /// A proven loss count for distinct missing positions at this time.
     Missing(u32),
+    /// Corrupt detector data has an ingress time. A queue barrier only
+    /// timestamps detection, so it can also affect the preceding interval.
+    Uncertain {
+        backlog: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
@@ -346,6 +351,25 @@ impl Series {
 
     pub fn phase(&self) -> Phase {
         self.phase
+    }
+    /// The ledger supplies one newly reserved primary slot before the
+    /// current attempt finishes. Never reopen a stopped series.
+    pub fn reserve_next(&mut self) -> Result<(), Error> {
+        if self.plan.results != 0
+            || self.remaining != 1
+            || !matches!(
+                self.phase,
+                Phase::Active
+                    | Phase::Paused
+                    | Phase::Absent(_)
+                    | Phase::Waiting(_)
+                    | Phase::Calendar
+            )
+        {
+            return Err(Error::State);
+        }
+        self.remaining = 2;
+        Ok(())
     }
     pub fn total(&self) -> Counts {
         self.total
@@ -470,6 +494,9 @@ impl Series {
             _ => (),
         }
         if self.phase == Phase::Active {
+            if matches!(event, Event::Uncertain { backlog: true }) {
+                self.segment.unknown = true;
+            }
             let due = self.next_timer()?.ok_or(Error::State)?;
             if t > due || (t == due && event != Event::Stop) {
                 let reason = match self.plan.stop {
@@ -482,7 +509,10 @@ impl Series {
                     },
                 };
                 self.watermark = due;
-                out.consumed = false;
+                // A barrier drained exactly at the cut covers only the
+                // preceding FIFO prefix. A timestamped rejection at the
+                // cut belongs to the next half-open interval instead.
+                out.consumed = t == due && matches!(event, Event::Uncertain { backlog: true });
                 return self.finish(due, reason, out, proof);
             }
         }
@@ -548,6 +578,7 @@ impl Series {
                 }
             }
             Event::Disconnect => return self.finish(t, Reason::Disconnect, out, proof),
+            Event::Uncertain { .. } => self.segment.unknown = true,
             Event::Missing(n) => {
                 self.segment.missing = self
                     .segment
@@ -601,11 +632,12 @@ impl Series {
                 return Err(Error::Evidence);
             }
             seg.independent = true;
+            seg.unknown = false;
             seg.missing = n;
         } else if seg.packets == 0 {
-            seg.unknown = t - seg.start_us >= 3 * S;
+            seg.unknown |= t - seg.start_us >= 3 * S;
         } else {
-            seg.unknown = seg.first_us - seg.start_us >= 3 * S
+            seg.unknown |= seg.first_us - seg.start_us >= 3 * S
                 || t - seg.last_us >= 3 * S
                 || seg.short_gap
                 || seg.max_gap_us >= 3 * S;
@@ -690,7 +722,7 @@ impl Series {
         Ok(out)
     }
 
-    /// Recover from the persisted watermark only, before receiving a new boot.
+    /// Abort at the persisted watermark only, before accepting any later event.
     pub fn interrupt(&mut self) -> Result<Step, Error> {
         let mut next = *self;
         let out = Step {
@@ -749,6 +781,63 @@ mod tests {
     }
     fn tick(s: &mut Series, t: u64) -> Attempt {
         s.step(t, Event::Timer).unwrap().attempt.unwrap()
+    }
+
+    #[test]
+    fn coverage_boundary_and_clean_retry() {
+        for backlog in [false, true] {
+            let mut s = run(timed());
+            for n in 0..5 {
+                s.step(2 * n * S, packet(n + 1, 4)).unwrap();
+            }
+            let cut = s.step(10 * S, Event::Uncertain { backlog }).unwrap();
+            assert_eq!(cut.consumed, backlog);
+            let a = cut.attempt.unwrap();
+            assert_eq!((a.valid, a.unknown, a.missing), (!backlog, backlog, 0));
+            if backlog {
+                assert_eq!(s.number(), (1, 2));
+                for n in 0..5 {
+                    s.step((10 + 2 * n) * S, packet(n + 6, 4)).unwrap();
+                }
+                assert!(tick(&mut s, 20 * S).valid);
+                assert_eq!(s.total().packets, 5);
+            }
+        }
+    }
+    #[test]
+    fn coverage_independent_positions_supersede_callback_uncertainty() {
+        for limit in [0, 2] {
+            let mut s = run(Plan {
+                lost_max: limit,
+                ..timed()
+            });
+            for n in 0..3 {
+                s.step(n * 2 * S, packet(n + 1, 4)).unwrap();
+            }
+            s.step(7 * S, Event::Uncertain { backlog: true }).unwrap();
+            let out = s.step_with(10 * S, Event::Timer, |_| Some(2)).unwrap();
+            let a = out.attempt.unwrap();
+            assert_eq!(
+                (a.missing, a.unknown, a.valid, a.partial),
+                (2, false, limit == 2, true)
+            );
+            assert_eq!(out.segment.unwrap().loss_word(), (1 << 30) | 2);
+        }
+    }
+    #[test]
+    fn coverage_unknown_survives_pause_and_resume() {
+        let mut s = run(timed());
+        s.step(S, packet(1, 0)).unwrap();
+        s.step(S + 1, Event::Uncertain { backlog: false }).unwrap();
+        let paused = s.step(2 * S, Event::Pause).unwrap();
+        assert_eq!(paused.segment.unwrap().loss_word(), 1 << 31);
+        s.step(4 * S, Event::Resume { slots: 1 }).unwrap();
+        for n in 0..4 {
+            s.step((4 + 2 * n) * S, packet(n + 2, 0)).unwrap();
+        }
+        let a = tick(&mut s, 12 * S);
+        assert!(a.unknown && a.partial && !a.valid);
+        assert_eq!((a.missing, a.counts.packets), (0, 5));
     }
 
     #[test]

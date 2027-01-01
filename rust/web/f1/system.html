@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="ru" data-page="system"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Система · AtomFast Gateway</title>
+<script src="/theme.js?v=fd84760e7c2749efc775"></script>
+<link rel="icon" href="/icon.svg?v=41d88f9aae6097e70904" type="image/svg+xml">
+<link rel="stylesheet" href="/ui-theme.css?v=380876481e22dcb2cb45"><link rel="stylesheet" href="/gateway.css?v=5d89eb3f5229d1c9d082">
+<script type="module" src="/gateway.js?v=5e74af23ea8c57900b98"></script></head>
+<body>
+<header class="hd"><a class="brand" href="/"><span class="logo"><i></i><b></b></span><span>AtomFast <span class="ac">Gateway</span></span></a>
+<button id="theme" class="chip" aria-label="Сменить тему" title="Сменить тему"><span data-i="sun-moon" aria-hidden="true"></span></button>
+<button id="openMenu" aria-label="Открыть меню" aria-expanded="false" aria-controls="drawer"><span data-i="menu" aria-hidden="true"></span></button></header>
+<div class="navline"><nav id="mainNav" class="tabs" aria-label="Разделы"><a href="/">Главная</a><a href="/readings">Показания</a><a href="/measure">Измерения</a><a href="/system" aria-current="page">Система</a></nav><span class="utc" title="Время шлюза, UTC"><b id="stamp">—</b> UTC</span><span id="pill" class="pill" role="status">Подключение…</span></div>
+<dialog id="drawer" aria-label="Навигация"><button id="closeMenu" aria-label="Закрыть меню"><span data-i="x" aria-hidden="true"></span></button></dialog>
+<main class="wrap"><noscript>Для работы со шлюзом включите JavaScript.</noscript><div id="message" role="alert" hidden></div>
+<div class="settings"><nav id="side" aria-label="Настройки шлюза"><a href="#instrument"><span data-i="bluetooth" aria-hidden="true"></span>Прибор BLE</a><a href="#sensors"><span data-i="layers" aria-hidden="true"></span>Датчики</a><a href="#time"><span data-i="clock" aria-hidden="true"></span>Часы и время</a><a href="#power"><span data-i="battery" aria-hidden="true"></span>Питание</a><a href="#network"><span data-i="wifi" aria-hidden="true"></span>Wi-Fi</a><a href="#gapReport"><span data-i="pause" aria-hidden="true"></span>Перерывы</a><a href="#lossReport"><span data-i="notebook-text" aria-hidden="true"></span>Журнал</a></nav><div id="panels"><section class="card" id="sensors" hidden><h2>Датчики</h2><div class="sensor"><span data-i="thermometer" aria-hidden="true"></span><div><strong>SHT45</strong><div>Температура и влажность</div><small>Нет данных</small></div></div><div class="sensor"><span data-i="cloud" aria-hidden="true"></span><div><strong>SCD43</strong><div>CO₂</div><small>Нет данных</small></div></div><div class="sensor"><span data-i="gauge" aria-hidden="true"></span><div><strong>BMP580</strong><div>Давление</div><small>Нет данных</small></div></div></section><section class="card" id="power" hidden><h2>Питание шлюза</h2>
+<div class="kv"><span>Внешнее питание</span><span>Нет данных</span></div>
+<div class="kv"><span>Источник нагрузки</span><span>Нет данных</span></div>
+<div class="kv"><span>Работа от батареи</span><span>Нет данных</span></div>
+<div class="pack"><h3>Аккумулятор шлюза</h3><p><span data-i="battery" aria-hidden="true"></span>Нет данных</p>
+<label class="switch"><input type="checkbox" disabled><span class="knob" aria-hidden="true"></span>Разрешить заряд</label>
+<div class="hint">Управление недоступно</div></div></section>
+<section class="card" id="instrument"><h2>Прибор BLE</h2><div class="pack ble"><span data-i="bluetooth" aria-hidden="true"></span>
+<div class="kv"><span>Привязка</span><span id="target">—</span></div>
+<div class="kv"><span>Bluetooth LE</span><span id="radio">—</span></div>
+</div><div class="row"><button id="scan" class="btn primary"><span data-i="search" aria-hidden="true"></span>Поиск приборов</button><button id="cancel" class="btn" hidden>Вернуться к выбранному</button><button id="forget" class="btn warn" disabled>Удалить привязку</button></div>
+<p id="note" class="hint"></p><div id="list" class="blecards"></div>
+<details><summary>Подключить по адресу</summary>
+<form id="manual"><label class="fld">Адрес BLE<input name="addr" maxlength="17" placeholder="AA:BB:CC:DD:EE:FF" autocomplete="off" required></label>
+<label class="fld">Тип адреса<select name="atype"><option value="0">Публичный</option><option value="1">Случайный</option></select></label>
+<button class="btn">Подключить</button></form></details>
+<p class="hint">Привязка изменится только после проверки прибора. Сохранённая история останется в журнале.</p></section>
+<section class="card" id="network" hidden><h2>Подключение к Wi-Fi</h2>
+<div class="kv"><span>Соединение</span><span id="wifi">—</span></div>
+<form id="station"><label class="fld">Название сети<input name="ssid" maxlength="32" required autocomplete="off"></label>
+<label class="fld">Пароль<input type="password" name="pass" maxlength="64" autocomplete="new-password"></label>
+<button class="btn primary">Сохранить и перезапустить</button></form>
+<p class="hint">Настройка перезапустит шлюз. Адрес в новой сети может измениться.</p></section>
+<section class="card" id="time" hidden><h2>Часы и время</h2><div class="hero" id="timeFace">—</div>
+<div class="kv"><span>Шлюз, UTC</span><span id="clock">—</span></div>
+<div class="kv"><span>Источник</span><span id="source">—</span></div>
+<div class="row"><button class="btn primary" id="sync">Установить время браузера</button></div></section>
+<section class="card" id="gapReport" hidden><h2>Перерывы приёма AtomFast</h2>
+<p class="hint">Начало перерыва отмечается через 6 секунд после последнего пакета или при переполнении очереди. Время дано от включения в микросекундах. Число пропущенных показаний неизвестно.</p>
+<div class="row"><button class="btn" id="gapLoad">Показать перерывы</button><button class="btn" id="gapCsv" disabled>Сохранить CSV</button></div>
+<p role="status" id="gapNote"></p>
+<div class="scroll" id="gapRows"></div></section>
+<section class="card" id="lossReport" hidden><h2>Вытеснения из локального журнала</h2>
+<p class="hint">Отчёт охватывает показания и события, которые шлюз заменил при заполнении памяти. Время отсчитывается от запуска, в микросекундах.</p>
+<div class="row"><button class="btn" id="lossLoad">Загрузить отчёт</button><button class="btn" id="lossCsv" disabled>Сохранить CSV</button></div>
+<p id="lossNote" role="status"></p>
+<div id="lossPages" hidden>
+<div class="row"><button class="btn" id="lossPrev">Назад</button><span id="lossPage"></span><button class="btn" id="lossNext">Далее</button></div>
+<div id="lossRows"></div></div></section>
+<p role="status" id="result"></p></div></div></main></body></html>
