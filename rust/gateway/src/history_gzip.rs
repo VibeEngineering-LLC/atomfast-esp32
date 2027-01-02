@@ -1,4 +1,4 @@
-//! F1-local only. The original JSON remains untouched until the trailer is ready.
+//! F1-local only. The original body remains untouched until the trailer is ready.
 use super::{Client, RESERVED, TX};
 use std::io::{self, Write};
 
@@ -50,13 +50,14 @@ pub(super) fn accepts(raw:&[u8]) -> bool {
 }
 
 // During compression, remaining is the original size, sent is the input
-// cursor and end is the output cursor. CRC occupies four reserved header bytes.
-pub(super) fn begin(c:&mut Client,tx:&mut [u8],len:usize) {
+// cursor and end is the output cursor. CRC occupies the first four reserved header bytes, then a format flag.
+pub(super) fn begin(c:&mut Client,tx:&mut [u8],len:usize,binary:bool) {
     c.zipping=true;
     c.remaining=len;
     c.sent=0;
     c.end=10;
     tx[..4].fill(0);
+    tx[4]=binary as u8;
     tx[RESERVED+len..RESERVED+len+10].copy_from_slice(&[31,139,8,0,0,0,0,0,4,255]);
 }
 
@@ -74,12 +75,12 @@ fn block(c:&mut Client,tx:&mut [u8])->Option<bool>{
     let next=(c.sent+CHUNK).min(n);
     let last=next==n;
     let (head,body)=tx.split_at_mut(RESERVED);
-    let (json,tail)=body[..TX].split_at_mut(n);
+    let (raw,tail)=body[..TX].split_at_mut(n);
     let (output,scratch)=tail.split_at_mut(n);
     let skip=(4-scratch.as_ptr() as usize%4)%4;
     let mut crc=u32::from_le_bytes(head[..4].try_into().ok()?);
     let avail=output.get_mut(c.end..n-8)?;
-    let size=deflate_block(scratch.get_mut(skip..)?,&json[c.sent..next],avail,last,&mut crc);
+    let size=deflate_block(scratch.get_mut(skip..)?,&raw[c.sent..next],avail,last,&mut crc);
     if size==0 || size>=avail.len() || (!last && !avail[..size].ends_with(&[0,0,255,255])) { return None; }
     c.sent=next;
     c.end+=size;
@@ -88,23 +89,35 @@ fn block(c:&mut Client,tx:&mut [u8])->Option<bool>{
         output[c.end..c.end+4].copy_from_slice(&crc.to_le_bytes());
         output[c.end+4..c.end+8].copy_from_slice(&(n as u32).to_le_bytes());
         c.end+=8;
-        json[..c.end].copy_from_slice(&output[..c.end]);
+        raw[..c.end].copy_from_slice(&output[..c.end]);
     }
     Some(last)
 }
 
 pub(super) fn step(c:&mut Client,tx:&mut [u8],now:u64)->io::Result<()> {
     c.replay_turn=Some(now);
-    match block(c,tx) {
-        Some(false)=>Ok(()),
-        Some(true)=>frame(c,tx,c.end,true),
-        None=>frame(c,tx,c.remaining,false),
+    let binary=tx[4]!=0;
+    // Two 4 KiB ROM calls per turn for F1H1 only. Keep JSON pacing intact.
+    for _ in 0..if binary {2} else {1} {
+        match block(c,tx) {
+            Some(false)=>continue,
+            Some(true)=>return frame(c,tx,c.end,true,binary),
+            None=>return frame(c,tx,c.remaining,false,binary),
+        }
     }
+    Ok(())
 }
 
-pub(super) fn frame(c:&mut Client,tx:&mut [u8],len:usize,encoded:bool)->io::Result<()> {
+pub(super) fn frame(c:&mut Client,tx:&mut [u8],len:usize,encoded:bool,binary:bool)->io::Result<()> {
     let mut h=&mut tx[..RESERVED];
-    h.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nVary: Accept-Encoding\r\n")?;
+    h.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: ")?;
+    if binary {
+        h.write_all(b"application/octet-stream\r\nX-Content-Type-Options: nosniff\r\n")?;
+        if encoded { write!(h,"X-F1H1-Length: {}\r\n",c.remaining)?; }
+    } else {
+        h.write_all(b"application/json\r\n")?;
+    }
+    h.write_all(b"Vary: Accept-Encoding\r\n")?;
     if encoded {h.write_all(b"Content-Encoding: gzip\r\n")?;}
     write!(h,"Content-Length: {len}\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n")?;
     c.zipping=false;

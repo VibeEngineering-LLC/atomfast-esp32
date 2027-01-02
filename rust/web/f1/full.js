@@ -122,7 +122,8 @@ function raw(s,src,e){
   check(hex(b.subarray(0,24))===s.instance&&word(b,24)===1&&word(b,36)===1&&
     (stream===1||stream>=0x80000002&&stream<=0x80000040));
   check(wide(b,40)&&wide(b,48)&&wide(b,56)&&wide(b,56)<=s.boot&&wide(b,112));
-  check(zeros(b,72,80)&&zeros(b,88,93)&&b[93]===1&&view(b).getUint16(94,true)===64&&zeros(b,109,112)&&zeros(b,144));
+  check(word(b,88)===0 ? b[92]===0&&zeros(b,72,80) : word(b,88)===1&&(b[92]===2||b[92]===3));
+  check(b[93]===1&&view(b).getUint16(94,true)===64&&zeros(b,109,112)&&zeros(b,144));
   if(source.row){
     const old=src.streams.get(source.row);
     check(!old||old===stream);src.streams.set(source.row,stream);
@@ -217,7 +218,7 @@ function csv(s,deadline){
     check(prev===undefined||seq(i)!==seq(prev)||stream(i)!==stream(prev));prev=i;
     const b=slot(s,1,i).subarray(32),v=view(b),pulses=v.getUint16(105,true);
     line("F1-history-1",s.instance,stream(i),1,seq(i),1,wide(b,120),wide(b,56),wide(b,112),wide(b,48),
-      wide(b,64),"","unknown",b[96],v.getFloat32(97,true),v.getFloat32(101,true),pulses/2,pulses,
+      wide(b,64),b[92]?v.getBigInt64(72,true):"",b[92]===2?"ntp":b[92]===3?"browser":"unknown",b[96],v.getFloat32(97,true),v.getFloat32(101,true),pulses/2,pulses,
       b[107]<=100?b[107]:"",v.getInt8(108),hex(b),"continuous",losses.length?0:1);
   }
   flush();
@@ -234,24 +235,46 @@ async function space(){
   if(navigator.webkitTemporaryStorage?.queryUsageAndQuota){
     return new Promise((resolve,reject)=>navigator.webkitTemporaryStorage.queryUsageAndQuota((usage,quota)=>resolve(quota-usage),reject));
   }
-  return 0;
+  return NaN;
+}
+
+const retryAdvice="Проверьте подключение к шлюзу. Повторите выгрузку через 180 с от начала предыдущей.";
+
+async function fetchPart(url,options,deadline){
+  for(let attempt=0;attempt<2;attempt++){
+    deadline();
+    try{
+      return await fetch(url,options);
+    }catch(error){
+      if(options.signal.aborted||!(error instanceof TypeError))throw error;
+      if(attempt===1)throw Error("Не удалось получить часть истории. "+retryAdvice);
+    }
+  }
 }
 
 export async function fullHistory(){
-  check(await space()>=256*1024*1024,"Нет подтверждения 256 МиБ свободного места для истории");
+  const free=await space().catch(()=>NaN);
+  check(Number.isFinite(free),"Браузер не сообщил объём свободного места. Для текущей страницы нажмите «CSV всех источников страницы».");
+  check(free>=256*1024*1024,"Для полной выгрузки нужно 256 МиБ свободного места. Доступен «CSV всех источников страницы».");
   const reader=hex(crypto.getRandomValues(new Uint8Array(16)));
   const controller=new AbortController(), start=performance.now();
   const timer=setTimeout(()=>controller.abort(),180000);
-  const deadline=()=>check(performance.now()-start<180000,"Срок чтения истории истёк");
+  const deadline=()=>check(performance.now()-start<180000,"Срок чтения истории истёк. "+retryAdvice);
   let s;
   try{
     for(let part=0;part<900;part++){
-      deadline();
       const url="/api/v1/history/full?cut="+(s?.cut??0)+"&part="+part;
-      const response=await fetch(url,{cache:"no-store",credentials:"same-origin",mode:"same-origin",redirect:"error",
-        headers:{"X-AtomFast-Reader":reader},signal:controller.signal});
+      const response=await fetchPart(url,{cache:"no-store",credentials:"same-origin",mode:"same-origin",redirect:"error",
+        headers:{"X-AtomFast-Reader":reader},signal:controller.signal},deadline);
+      check(response.status!==504,"HTTP 504. Истекло время ожидания ответа шлюза. "+retryAdvice);
+      check(response.status!==503,"Шлюз занят. При повторной выгрузке подождите до 180 с от начала предыдущей.");
       check(response.status===200,"HTTP "+response.status+" при чтении истории");
-      const length=Number(response.headers.get("Content-Length"));
+      // Fetch decodes gzip before exposing the stream. Content-Length is still the wire size.
+      const coding=response.headers.get("Content-Encoding")?.toLowerCase();
+      const wire=Number(response.headers.get("Content-Length"));
+      check(coding===undefined||coding==="identity"||coding==="gzip");
+      check(Number.isInteger(wire)&&wire>=18&&wire<=65536);
+      const length=coding==="gzip"?Number(response.headers.get("X-F1H1-Length")):wire;
       check(Number.isInteger(length)&&length>=128&&length<=65536);
       const bytes=new Uint8Array(length),body=response.body.getReader();
       let used=0;
@@ -275,5 +298,8 @@ export async function fullHistory(){
       }
     }
     throw Error("Превышено число частей истории");
+  }catch(error){
+    if(controller.signal.aborted)throw Error("Срок чтения истории истёк. "+retryAdvice);
+    throw error;
   }finally{clearTimeout(timer);controller.abort()}
 }

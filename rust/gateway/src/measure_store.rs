@@ -243,18 +243,20 @@ impl<F: Flash> Store<'_, F> {
         }
         Ok(())
     }
+    /// Return whether recovery must publish a checkpoint closure.
     pub(crate) fn check_measures(
         &mut self,
         d: &mut Descriptor,
         m: &mut Page,
         p: &mut Page,
-    ) -> Result<(), Error<F::Error>> {
+    ) -> Result<bool, Error<F::Error>> {
         let s = self.measure_map(d, m)?;
 
         let boot = registration::read(d, self.instance())
             .ok_or(Error::Dependencies)?
             .boot;
         self.verify_checkpoint(m, p, boot)?;
+        let checkpoint = m[checkpoint::START] != 0;
         self.anchors(m, p)?;
         if get(m, 40) != 0 {
             self.measure_words(d, m, p, &s, None, false)?;
@@ -411,7 +413,7 @@ impl<F: Flash> Store<'_, F> {
             return Err(Error::Dependencies);
         }
         d.copy_from_slice(self.active_descriptor(p)?);
-        Ok(())
+        Ok(checkpoint)
     }
     /// Physical read only. The caller must resolve the plan and all dependent
     /// parts before exporting or displaying an attempt.

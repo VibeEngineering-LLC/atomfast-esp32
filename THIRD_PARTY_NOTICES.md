@@ -6,6 +6,12 @@ The terms below apply to third-party parts of the configurations and of the bina
 Состав прошивок не сверялся по map-файлам; версии, не названные ниже, в текстах релизов не записаны.
 The firmware composition has not been checked against link maps; versions not named below are not recorded in the release notes.
 
+## AtomFast F1 W38 · Espressif ESP32-S3-DevKitC-1-N32R16V v1.1
+
+`atomfast-f1-w38.factory.bin` — собственная сборка проекта для ESP32-S3. Включает загрузчик, таблицу разделов, начальные записи выбора приложения и подписанное приложение. Авторский код проекта распространяется по [MIT](LICENSE).
+
+Сборка использует ESP-IDF 5.5.7 и esp-idf-sys 0.37.2. См. [Apache-2.0](LICENSES/Apache-2.0.txt) и [лицензии компонентов ESP-IDF](LICENSES/ESP-IDF-components.md). Для Rust и библиотек serde, serde_json, sha2 действуют условия MIT или Apache-2.0. Сведения о зависимостях находятся в [Cargo.lock](rust/Cargo.lock). Веб-интерфейс использует js-sha256 0.11.1, Copyright (c) 2014–2025 Chen, Yi-Cyuan. [Уведомление MIT](rust/web/f1/sha256.js) включено в код библиотеки.
+
 ## esphome/bluetooth-proxies — Apache-2.0
 
 Конфигурации `firmware/esp32-s3-devkitc/atomfast_gateway_s3.yaml` и `firmware/esp32-classic/atomfast_gateway.yaml` построены на `esp32-generic/esp32-generic.yaml` из https://github.com/esphome/bluetooth-proxies и изменены (изменения описаны в заголовках файлов и в `firmware/CHANGELOG.md`).

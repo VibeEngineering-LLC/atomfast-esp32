@@ -357,6 +357,33 @@ if(page==="system"){
     await api("/api/time",{epoch_ms:Date.now(),manual:true});
     await update();
   });
+  const apReveal=$("apReveal"),apKey=$("apKey");
+  let expiry,serial=0;
+  function hideKey(){
+    ++serial;
+    clearTimeout(expiry);
+    apKey.textContent="";
+    apKey.hidden=true;
+    apReveal.textContent="Показать пароль";
+    apReveal.setAttribute("aria-expanded","false");
+  }
+  apReveal.onclick=()=>{
+    if(!apKey.hidden){hideKey();return}
+    work(async()=>{
+      const attempt=++serial;
+      const {pass}=await api("/api/local-ap/show",{});
+      if(attempt!==serial||document.hidden||$("network").hidden)return;
+      if(!/^[a-zA-Z0-9_-]{12}$/.test(pass))throw Error("Не удалось получить пароль");
+      apKey.textContent=pass;
+      apKey.hidden=false;
+      apReveal.textContent="Скрыть пароль";
+      apReveal.setAttribute("aria-expanded","true");
+      expiry=setTimeout(hideKey,15000);
+    });
+  };
+  window.addEventListener("pagehide",hideKey);
+  window.addEventListener("hashchange",hideKey);
+  document.addEventListener("visibilitychange",hideKey);
   let editRevision;
   $("station").oninput=()=>{editRevision??=snapshot?.wifi_rev};
   $("station").onsubmit=e=>{
@@ -574,7 +601,7 @@ if(page==="index"){
       a.download="F1-history-1.csv";
       a.click();
       setTimeout(()=>URL.revokeObjectURL(a.href),30000);
-      put("fullStatus","Срез проверен. Файл передан браузеру.");
+      put("fullStatus","Срез проверен. Файл передан браузеру. Повторная выгрузка доступна через 180 с от начала предыдущей.");
     }catch(e){
       put("fullStatus","Выгрузка остановлена. Файл не создан. "+e.message);
     }finally{

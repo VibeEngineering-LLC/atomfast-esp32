@@ -153,7 +153,10 @@ fn raw_entry(b: &mut [u8], slot: &Slot, status: u32, revision: u64) -> bool {
         || r.sample().is_none()
         || revision == 0
         || r.meta.version != 1
-        || r.meta.timestamp != raw::Timestamp::Unknown
+        || !matches!(
+            r.meta.timestamp,
+            raw::Timestamp::Unknown | raw::Timestamp::Ntp(_) | raw::Timestamp::Browser(_)
+        )
     {
         return false;
     }

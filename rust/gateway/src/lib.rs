@@ -4,6 +4,8 @@
 
 //! Pure gateway modules and a target-only Bluedroid interface.
 #[forbid(unsafe_code)]
+pub mod ring_ack;
+#[forbid(unsafe_code)]
 pub mod ble;
 #[forbid(unsafe_code)]
 pub mod ble_frame;
@@ -245,10 +247,13 @@ pub mod update_owner_idf;
 #[cfg(any(test, target_os = "espidf"))]
 mod net_wait;
 
+#[cfg(all(test, feature = "f1", not(target_os = "espidf")))]
+mod first_start;
+
 // Host model of the F1 diagnostics. There is no UART on a desktop.
 #[cfg(not(target_os = "espidf"))]
 pub(crate) mod idf_f1_start {
-    pub const PEER: [u8; 6] = *include_bytes!(env!("AF_F1_PEER_FILE"));
+
     pub fn report(_: core::fmt::Arguments<'_>) {}
     pub struct Hex(pub [u8; 13]);
     impl core::fmt::Display for Hex {

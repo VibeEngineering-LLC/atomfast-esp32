@@ -305,6 +305,91 @@ mod tests {
     }
 }
 
+/// F1 power cut after copy-back and erase, before the replacement root.
+/// The single writer must discard this mount on any error. The ordinary
+/// lineage check and public mount remain strict, including for stale roots.
+#[cfg(feature = "f1")]
+fn copied_tail<F: Flash>(
+    store: &mut Store<'_, F>, d: &Descriptor, p: &mut Page, other: &mut Page,
+) -> Result<(), Error<F::Error>> {
+    use super::{Region, PAGE, ROOT_BASE, NONE};
+    let root = store.root;
+    if !store.erased_peer || root.unresolved || !root.spare || root.generation < 3
+        || d[4] != 1 || d[super::status::SIZE..batch::END].iter().any(|&x| x != 0)
+    {
+        return Err(Error::Uncertain);
+    }
+    let volume = crate::volume::Volume::load(store.media, p)?;
+    if volume.instance != root.instance || volume.binding.target != [0; 24]
+        || volume.binding.database_generation != 0 || volume.binding.revision != 1
+        || volume.accounting_area.is_none() || volume.effective(d).is_none()
+    {
+        return Err(Error::Dependencies);
+    }
+    for m in root.recent.into_iter().filter(|m| *m != NONE) {
+        store.read_page(m.page, p)?;
+        store.media.read(Region::Afm1, u32::from(m.page) * PAGE as u32, other)?;
+        if p != other || store.fmt.validate(p)?.generation != root.generation {
+            return Err(Error::Conflict);
+        }
+    }
+    if store.active_descriptor(p)? != d {
+        return Err(Error::Conflict);
+    }
+    store.media.read(Region::Protected, (ROOT_BASE + (root.bank ^ 1)) * PAGE as u32, other)?;
+    if other.iter().any(|&x| x != 0xff) {
+        return Err(Error::Uncertain);
+    }
+    Ok(())
+}
+
+#[cfg(feature = "f1")]
+pub(crate) struct BootLineage {
+    pub head: Head,
+    copied: bool,
+}
+
+#[cfg(feature = "f1")]
+pub(crate) fn boot_lineage<F: Flash>(
+    store: &mut Store<'_, F>, d: &mut Descriptor, p: &mut Page, other: &mut Page,
+) -> Result<BootLineage, Error<F::Error>> {
+    if !store.uncertain() {
+        return Ok(BootLineage { head: check_lineage(store, d, p)?, copied: false });
+    }
+    d.copy_from_slice(store.active_descriptor(p)?);
+    let head = read(d, store.instance()).ok_or(Error::Dependencies)?;
+    if head.boot == 0 || head.order == 0 {
+        return Err(Error::Dependencies);
+    }
+    copied_tail(store, d, p, other)?;
+    // Only inspect (read-only) and Directory::recover own this temporary
+    // mount. Keep it staged throughout the full dependency and slot scan.
+    store.uncertain = false;
+    Ok(BootLineage { head, copied: true })
+}
+
+#[cfg(feature = "f1")]
+impl BootLineage {
+    pub(crate) fn restore<F: Flash>(
+        self, store: &mut Store<'_, F>, d: &mut Descriptor, p: &mut Page, other: &mut Page,
+    ) -> Result<(), Error<F::Error>> {
+        if !self.copied {
+            return store.restore(p);
+        }
+        // Never erase the evidence in either copy of a data page. The only
+        // destination is the already empty peer. Recheck before publication.
+        copied_tail(store, d, p, other)?;
+        let mut next = store.root.successor()?;
+        next.spare = false;
+        store.publish(next, p)?;
+        store.erased_peer = false;
+        if check_lineage(store, d, p)? != self.head {
+            return Err(Error::Conflict);
+        }
+        Ok(())
+    }
+}
+
 /// Both physical roots must agree on the numbering lineage. A predecessor
 /// can point to a reused spare, so compare only its sealed root, never
 /// dereference its old data mappings.

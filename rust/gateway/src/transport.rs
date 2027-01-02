@@ -429,6 +429,15 @@ fn dispatch_local(
         return fail(dst, 403);
     }
     #[cfg(feature = "f1-local")]
+    if req.path == "/api/local-ap/show" {
+        if station!=Some(ip) || setup==Some(ip) || req.method!=Method::Post
+            || req.origin.and_then(|o|o.strip_prefix("http://"))!=Some(req.host)
+            || req.body!=b"{}" {
+            return fail(dst,403);
+        }
+        return authorized(req,policy,dst,handle);
+    }
+    #[cfg(feature="f1-local")]
     if station == Some(ip) && setup != Some(ip) && station_ui(&req) {
         #[cfg(not(feature = "f1"))]
         if req.method == Method::Post && req.path == "/api/connect" { return fail(dst, 412); }
@@ -1102,7 +1111,7 @@ impl<'a> Server<'a> {
                 return Ok(());
             }
             #[cfg(feature = "f1-local")]
-            if json_history && status == 200 && attachment.is_none() && len <= TX
+            if (json_history || binary_history) && status == 200 && attachment.is_none() && len <= TX
                 && matches!(self.interfaces, Some([Some(ip),None]) if c.socket.local_addr()?.ip()==ip) {
                 // Keep the original absolute replay budget through the final send.
                 c.deferred = false;
@@ -1110,10 +1119,10 @@ impl<'a> Server<'a> {
                 let compress = history_gzip::accepts(&rx[..c.received]) && history_gzip::fits(len);
                 rx[..c.received].fill(0);
                 if compress {
-                    history_gzip::begin(&mut c, tx, len);
+                    history_gzip::begin(&mut c, tx, len, binary_history);
                     self.progressed = true;
                 } else {
-                    history_gzip::frame(&mut c, tx, len, false)?;
+                    history_gzip::frame(&mut c, tx, len, false, binary_history)?;
                 }
                 self.client = Some(c);
                 return Ok(());
@@ -1307,6 +1316,16 @@ impl<'a> Server<'a> {
                     Ok(n) => (200, n),
                     Err(code) => fail(dst, code),
                 };
+            }
+            #[cfg(all(target_os="espidf",feature="f1"))]
+            if method==Method::Post && path=="/api/local-ap/show" {
+                if !system.wifi_connected {return fail(dst,403);}
+                let Some(pass)=crate::idf_access::configured_ap_password() else {return fail(dst,503);};
+                if dst.len()<23 || !pass.iter().all(|c| c.is_ascii_alphanumeric() || b"-_".contains(c)) {return fail(dst,503);}
+                dst[..9].copy_from_slice(b"{\"pass\":\"");
+                dst[9..21].copy_from_slice(&pass);
+                dst[21..23].copy_from_slice(b"\"}");
+                return (200,23);
             }
             if method == Method::Post && matches!(path, "/api/connect" | "/api/wifi/reset") {
                 #[cfg(feature = "f1")]
@@ -1530,6 +1549,24 @@ mod tests {
     }
     fn policy() -> Policy<'static> {
         Policy::new("localhost", "dTpw", TEST_NONCE).unwrap()
+    }
+    #[cfg(feature = "f1-local")]
+    #[test]
+    fn portal_ap_display_is_station_only() {
+        let sta=Ipv4Addr::new(198,51,100,1);
+        let ap=Ipv4Addr::new(192,0,2,1);
+        for (ip,verb,origin,token,body,expect) in [
+            (sta,"POST",true,true,"{}",200),(ap,"POST",true,true,"{}",403),
+            (sta,"POST",false,true,"{}",403),(sta,"GET",true,true,"",403),
+            (sta,"POST",true,false,"{}",403),(sta,"POST",true,true,"[]",403),
+        ] {
+            let origin=if origin {std::format!("Origin: http://{ip}\r\n")} else {String::new()};
+            let token=if token {expected_csrf_hex()} else {"00".repeat(16)};
+            let wire=std::format!("{verb} /api/local-ap/show HTTP/1.1\r\nHost: {ip}\r\n{origin}X-CSRF-Token: {token}\r\nContent-Length: {}\r\n\r\n{body}",body.len());
+            let request=parse(wire.as_bytes()).unwrap().unwrap();
+            let mut buf=[0u8;128];
+            assert_eq!(dispatch_local(request,ip.into(),[Some(sta),Some(ap)],&policy(),&mut buf,|_,_,_,_|(200,0)).0,expect);
+        }
     }
     #[cfg(feature = "f1-local")]
     #[test]

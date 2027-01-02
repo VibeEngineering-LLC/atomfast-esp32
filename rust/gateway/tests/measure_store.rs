@@ -667,3 +667,89 @@ fn history_rejects_duplicate_attempt_and_mixed_plan_revision() {
         assert_eq!(emitted, 1);
     }
 }
+
+#[cfg(feature = "f1")]
+#[test]
+fn f1_checkpoint_recovery_generations_and_history() {
+    for active in [false, true] {
+        let mut chip = seed();
+        if active {
+            live(&mut chip, 3);
+        }
+        let mut saved_rows = None;
+        let mut generation = 2 + u64::from(active);
+        for boot in [2, 3] {
+            {
+                let mut media = Media::new(&mut chip).unwrap();
+                let (mut d, mut m, mut p) = ([0; DESCRIPTOR], [0; PAGE], [0; PAGE]);
+                let mut pages = vec![PageSummary::default(); PAGES];
+                let journal = Journal::open(
+                    &mut media, FMT, ID, B, &mut pages, &mut d, &mut m, &mut p,
+                    |_| true, |_| true,
+                ).unwrap_or_else(|e| panic!("active={active}, boot={boot}, {e:?}"));
+                generation += 1 + u64::from(active && boot == 2);
+                assert_eq!((journal.boot(), journal.generation()), (boot, generation));
+            }
+            if active {
+                interrupted(&mut chip, 3);
+                let mut media = Media::new(&mut chip).unwrap();
+                let (mut d, mut m, mut p) = ([0; DESCRIPTOR], [0; PAGE], [0; PAGE]);
+                let mut store = Store::mount(&mut media, FMT, ID, &mut p, |_| true).unwrap();
+                let rows = [1, 2].map(|n| store.measurement_row(n, &mut d, &mut m, &mut p).unwrap());
+                if let Some(previous) = saved_rows.replace(rows) {
+                    assert_eq!(rows, previous);
+                }
+            } else {
+                let mut media = Media::new(&mut chip).unwrap();
+                let (mut d, mut m, mut p) = ([0; DESCRIPTOR], [0; PAGE], [0; PAGE]);
+                let mut store = Store::mount(&mut media, FMT, ID, &mut p, |_| true).unwrap();
+                assert!(store.measurement_row(1, &mut d, &mut m, &mut p).is_err());
+            }
+        }
+    }
+}
+
+#[cfg(feature = "f1")]
+#[test]
+fn f1_checkpoint_reserves_generation_before_first_write() {
+    use atomfast_gateway::{afm_store::Error, placement::Failure};
+    for (active, remaining) in [(false, 1u64), (true, 1), (true, 2)] {
+        let mut chip = seed();
+        let mut generation = 2;
+        if active {
+            if remaining == 1 {
+                let mut media = Media::new(&mut chip).unwrap();
+                let (mut d, mut p) = ([0; DESCRIPTOR], [0; PAGE]);
+                let mut store = Store::mount(&mut media, FMT, ID, &mut p, |_| true).unwrap();
+                Boot::begin(&mut store, generation, &mut d, &mut p).unwrap();
+                generation += 1;
+            }
+            live(&mut chip, 3);
+            generation += 1;
+        }
+        // Shift both roots by an even amount, preserving bank parity and lineage.
+        let shift = u64::MAX - remaining - generation;
+        assert_eq!(shift % 2, 0);
+        for page in chip.pages.values_mut().filter(|p| &p[..4] == b"M1RT") {
+            let old = u64::from_le_bytes(page[32..40].try_into().unwrap());
+            page[32..40].copy_from_slice(&(old + shift).to_le_bytes());
+            let crc = atomfast_core::afm::page_crc(page);
+            page[60..64].copy_from_slice(&crc.to_le_bytes());
+        }
+        let before = chip.n;
+        let mut media = Media::new(&mut chip).unwrap();
+        let (mut d, mut m, mut p) = ([0; DESCRIPTOR], [0; PAGE], [0; PAGE]);
+        let mut pages = vec![PageSummary::default(); PAGES];
+        let result = Journal::open(
+            &mut media, FMT, ID, B, &mut pages, &mut d, &mut m, &mut p, |_| true, |_| true,
+        );
+        if active && remaining == 1 {
+            let exhausted = matches!(result, Err(Failure::Storage(Error::Exhausted)));
+            drop(result);
+            assert_eq!(chip.n, before);
+            assert!(exhausted);
+        } else {
+            assert_eq!(result.unwrap().generation(), u64::MAX);
+        }
+    }
+}

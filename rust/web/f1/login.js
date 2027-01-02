@@ -405,7 +405,7 @@ $("group").onchange=$("metric").onchange=renderHistory;
 window.addEventListener("resize",()=>{if(mode==="history"&&batch)renderHistory()});
 
 const ssid=$("ssid"),pass=$("pass"),nets=$("nets"),rescan=$("rescan");
-let revision=null,scanTimer,selected=null,posting=false,known=[];
+let scanDisabled=false,revision=null,scanTimer,selected=null,posting=false,known=[];
 // Wfix12 IDF auth modes. The POST identifies a station by SSID only.
 const supported=n=>[0,3,4,6,7].includes(n.auth);
 const mixed=name=>known.some(n=>n.ssid===name&&n.auth!==0);
@@ -466,6 +466,15 @@ async function scan(t,refresh=false,start=performance.now()){
     const d=await request(refresh?"/api/scan?refresh=1":"/api/scan",options);
     if(t!==ticket||posting)return;
     valid(d.ok===true&&typeof d.scanning==="boolean"&&typeof d.error==="boolean"&&nat(d.generation)&&Array.isArray(d.networks));
+    scanDisabled=d.restart_required===true;
+    if(scanDisabled){
+      known=[];
+      selected=null;
+      pass.disabled=pass.required=false;
+      put("security","Для открытой сети оставьте пароль пустым.");
+      put("scanStatus","Поиск остановлен. Введите сеть вручную. Чтобы повторить поиск, перезагрузите шлюз.");
+      return;
+    }
     if(d.scanning){
       valid(performance.now()-start<30000);
       scanTimer=setTimeout(()=>scan(t,false,start),1400);return;
@@ -546,9 +555,9 @@ network.onsubmit=async e=>{
       "Нет подтверждения от шлюза. Проверьте состояние перед повтором.");
   }finally{
     if(t===ticket){
-      posting=false;put("scanStatus","");lockTabs(false);
+      posting=false;put("scanStatus",retry&&scanDisabled?"Чтобы повторить поиск, перезагрузите шлюз.":"");lockTabs(false);
       if(retry){
-        save.disabled=rescan.disabled=ssid.disabled=false;pass.disabled=selected?.auth===0;
+        save.disabled=ssid.disabled=false;rescan.disabled=scanDisabled;pass.disabled=selected?.auth===0;
         for(const btn of nets.children)btn.disabled=!permitted(btn.network);
       }else{revision=null;lockTabs(true)}
     }

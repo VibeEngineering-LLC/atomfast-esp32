@@ -13,13 +13,19 @@ static QUEUE: OnceLock<Producer<Input>> = OnceLock::new();
 static EPOCH: AtomicU32 = AtomicU32::new(0);
 // Diagnostic-only handoff. GAP updates have no GATT session token and must
 // never advance, confirm or close a link.
-enum Notice { Scan(u32), Update(u32,u16,u16,u16,u64) }
+enum Notice { Scan(u32), Update([u8; 6],u32,u16,u16,u16,u64) }
+// Only the main task reads or writes this filter. Never lock in the callback.
+static REQUESTED: std::sync::Mutex<Option<[u8; 6]>> = std::sync::Mutex::new(None);
 static NOTICES: OnceLock<Producer<Notice>> = OnceLock::new();
 const FAST:(u16,u16)=(6,12);
 const RELAX:(u16,u16)=(36,80);
 const TIMEOUT:u16=500;
 pub(crate) fn update(peer:Peer,relax:bool) {
-    if peer.address!=crate::idf_f1_start::PEER || peer.address_type!=0 {return;}
+    // GATT supplies its validated peer on service search and subscription.
+    if peer.address_type > 3 { return; }
+    if let Ok(mut address) = REQUESTED.lock() {
+        *address = Some(peer.address);
+    }
     let (min_int,max_int)=if relax {RELAX}else{FAST};
     let mut p=sys::esp_ble_conn_update_params_t{bda:peer.address,min_int,max_int,latency:0,timeout:TIMEOUT};
     // SAFETY: valid peer, native API copies the complete parameters.
@@ -40,10 +46,8 @@ unsafe extern "C" fn receive(
             if param.is_null(){out.lost(false);return;}
             // SAFETY: tag selects this union member. Copy scalar fields only.
             let e=unsafe {(*param).update_conn_params};
-            if e.bda==crate::idf_f1_start::PEER {
-                let at=unsafe {sys::esp_timer_get_time()} as u64;
-                out.offer(Notice::Update(e.status,e.conn_int,e.latency,e.timeout,at),false);
-            }
+            let at=unsafe {sys::esp_timer_get_time()} as u64;
+            out.offer(Notice::Update(e.bda,e.status,e.conn_int,e.latency,e.timeout,at),false);
             return;
         }
         if epoch==0 && tag==sys::esp_gap_ble_cb_event_t_ESP_GAP_BLE_SCAN_PARAM_SET_COMPLETE_EVT {
@@ -135,7 +139,7 @@ impl Gap {
     }
     pub(crate) fn prime(&mut self,peer:Peer){
         let mut bda=peer.address;
-        // SAFETY: verified saved public peer; the SDK copies the six bytes.
+        // SAFETY: verified saved peer; the SDK copies the six bytes.
         let rc=unsafe {sys::esp_ble_gap_set_prefer_conn_params(bda.as_mut_ptr(),FAST.0,FAST.1,0,TIMEOUT)};
         crate::idf_f1_start::report(format_args!("GAP prefer min=6 max=12 latency=0 timeout={TIMEOUT} rc={rc}"));
         // Epoch zero configures only. It cannot initiate a scan.
@@ -149,9 +153,11 @@ impl Scanner for Gap {
         let Some(q)=NOTICES.get() else{return};
         match self.notices.next(q) {
             Read::Item(Notice::Scan(status))=>report(format_args!("GAP scan config status={status}")),
-            Read::Item(Notice::Update(0,interval,latency,timeout,at))=>report(format_args!(
+            Read::Item(Notice::Update(bda,..))
+                if !REQUESTED.lock().is_ok_and(|address| *address == Some(bda)) => (),
+            Read::Item(Notice::Update(_,0,interval,latency,timeout,at))=>report(format_args!(
                 "GAP actual interval_us={} latency={latency} timeout_ms={} at_us={at}",u32::from(interval)*1250,u32::from(timeout)*10)),
-            Read::Item(Notice::Update(status,_,_,_,at))=>report(format_args!("GAP update status={status} at_us={at}")),
+            Read::Item(Notice::Update(_,status,_,_,_,at))=>report(format_args!("GAP update status={status} at_us={at}")),
             Read::Gap{callbacks,..}=>report(format_args!("GAP telemetry lost={callbacks}")),
             Read::Empty=>()
         }

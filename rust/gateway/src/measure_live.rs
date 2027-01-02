@@ -270,7 +270,7 @@ impl<'a, D: Driver, S: Scanner, F: Flash> Running<'a, D, S, F> {
     /// Interrupt only after the failed transition rolled back. No sample
     /// belongs to the attempt past the last durable watermark. If closing
     /// fails, leave the handoff pending and propagate the original I/O fault.
-    fn interrupt_local(
+    pub(super) fn interrupt_local(
         &mut self,
         cause: MeasureError<F::Error>,
         d: &mut Descriptor,
@@ -389,6 +389,7 @@ impl<'a, D: Driver, S: Scanner, F: Flash> Running<'a, D, S, F> {
         d: &mut Descriptor,
         m: &mut Page,
         p: &mut Page,
+        gate: &crate::cold::RingGate,
     ) -> Result<crate::raw_writer::Receipt, super::CycleError<D::Error, F::Error>> {
         use super::CycleError;
         let mut raw = Some(raw);
@@ -444,6 +445,7 @@ impl<'a, D: Driver, S: Scanner, F: Flash> Running<'a, D, S, F> {
                             d,
                             p,
                             m,
+                            gate,
                             Some((c, a)),
                         );
                         let success = out.is_ok();
@@ -480,6 +482,7 @@ impl<'a, D: Driver, S: Scanner, F: Flash> Running<'a, D, S, F> {
             d,
             p,
             m,
+            gate,
             None,
         )
     }

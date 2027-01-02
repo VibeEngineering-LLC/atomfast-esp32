@@ -116,6 +116,7 @@ pub struct Task<D> {
     retry: Option<RetryTimer>,
     empty_releases:u8,
     had_reading:bool,
+    skip_interval:bool,
     pending: Option<Pending>,
     // The receiver clears its session on disconnect. Keep the last durable
     // time boundary separately until the selection actually changes.
@@ -150,7 +151,7 @@ impl<D: Driver> Task<D> {
             candidate: None,
             live: None,
             retry: None,
-            empty_releases:0,had_reading:false,
+            empty_releases:0,had_reading:false,skip_interval:false,
             pending: None,
             boundary: None,
             reported: false,
@@ -245,10 +246,6 @@ impl<D: Driver> Task<D> {
         if !self.scan_allowed() {
             return Err(Error::Config(config::Error::Busy));
         }
-        #[cfg(feature = "f1")]
-        if peer.address != crate::idf_f1_start::PEER || peer.address_type != 0 {
-            return Err(Error::Config(config::Error::Busy));
-        }
         let write = self.begin(self.selection().revision, Some(peer))?;
         self.candidate = None;
         let mut rx = Receiver::default();
@@ -341,6 +338,16 @@ impl<D: Driver> Task<D> {
             && now.checked_sub(r.at_us)? < STALE_US)
             .then_some(r)
     }
+    // Drop a reading without advancing the durable radio boundary.
+    pub(crate) fn skip_unarchived(&mut self,ticket:u64)->bool {
+        let Some(p)=self.pending().filter(|p|p.ticket==ticket) else {return false;};
+        if !matches!(p.record,Record::Update(Update{arrival:atomfast_core::ledger::Arrival::Reading(..),..})) {
+            return false;
+        }
+        self.pending=None;
+        self.skip_interval=true;
+        true
+    }
     /// Called only after the writer durably accounts for this ticket.
     pub fn acknowledge(&mut self, ticket: u64) -> bool {
         let Some(p) = self.pending().filter(|p| p.ticket == ticket) else {
@@ -352,6 +359,7 @@ impl<D: Driver> Task<D> {
                 if self.subscribed && !self.had_reading {
                     crate::idf_f1_start::try_report(format_args!("GATT first_reading at_us={}",r.at_us));
                 }
+                self.skip_interval=false;
                 self.had_reading=true;
                 self.empty_releases=0;
                 self.boundary = Some(r);
@@ -447,7 +455,7 @@ impl<D: Driver> Task<D> {
             self.driver
                 .start(rx, s, peer, client)
                 .map_err(Error::Driver)?;
-            crate::idf_f1_start::report(format_args!("Plus2 opening"));
+            crate::idf_f1_start::report(format_args!("GATT opening"));
             self.had_reading=false;
             self.live = Some(s);
             return Ok(Action::Started(s));
@@ -562,8 +570,13 @@ impl<D: Driver> Task<D> {
         &mut self,
         session: Session,
         at_us: u64,
-        record: Record,
+        mut record: Record,
     ) -> Result<Action, Error<D::Error>> {
+        if self.skip_interval {
+            if let Record::Update(Update{arrival:atomfast_core::ledger::Arrival::Reading(_,dt),..})=&mut record {
+                *dt=None;
+            }
+        }
         self.ticket = self.ticket.checked_add(1).ok_or(Error::Exhausted)?;
         let p = Pending {
             #[cfg(feature = "f1")]
@@ -576,24 +589,36 @@ impl<D: Driver> Task<D> {
 
         #[cfg(feature = "f1")]
         {
-            use atomfast_core::ledger::Arrival;
-            use crate::idf_f1_start::{Hex,PEER,report};
-            let target=Peer{address:PEER,address_type:0};
-            if let Some(t)=self.trial.as_ref() {
-                if t.peer!=target || !t.rx.owns(session) || session.device!=target.device() {return Err(Error::Unexpected);}
+        use atomfast_core::ledger::Arrival;
+        use crate::idf_f1_start::{Hex, report};
+        if let Some(t) = self.trial.as_ref() {
+            if !t.rx.owns(session) || session.device != t.peer.device() {
+                return Err(Error::Unexpected);
             }
-            match record {
-                Record::Update(Update{arrival:Arrival::Reading(r,_),..})=>{
-                    if !self.subscribed || r.session!=session || session.device!=target.device()
-                        || self.trial.as_ref().is_some_and(|t| t.rx.current().last()!=Some(r)) {
-                        return Err(Error::Unexpected);
+        }
+        match record {
+            Record::Update(Update{arrival:Arrival::Reading(r,_),..})=>{
+                let rx = match self.trial.as_ref() {
+                    Some(t) => &t.rx,
+                    None => {
+                        if self.peer.map(Peer::device) != Some(session.device)
+                            || self.selection().revision != session.selection
+                        {
+                            return Err(Error::Unexpected);
+                        }
+                        self.config.receiver()
                     }
-                    report(format_args!("RX ticket={} raw={}",p.ticket,Hex(r.value.raw)));
+                };
+                if !self.subscribed || self.live != Some(session) || r.session != session
+                    || !rx.owns(session) || rx.current().last() != Some(r) {
+                    return Err(Error::Unexpected);
                 }
-                Record::Update(Update{arrival:Arrival::Rejected(_),..})=>report(format_args!("rejected={}",self.rejected)),
-                Record::Overflow{callbacks,..}=>report(format_args!("overflow={callbacks}")),
-                _=>()
+                report(format_args!("RX ticket={} raw={}",p.ticket,Hex(r.value.raw)));
             }
+            Record::Update(Update{arrival:Arrival::Rejected(_),..})=>report(format_args!("rejected={}",self.rejected)),
+            Record::Overflow{callbacks,..}=>report(format_args!("overflow={callbacks}")),
+            _=>()
+        }
         }
         self.pending = Some(p);
         if self.confirming() {
@@ -643,5 +668,14 @@ impl Pending {
             }) => Some(false),
             _ => None,
         }
+    }
+}
+
+#[cfg(all(test, feature = "f1"))]
+impl<D:Driver> Task<D>{
+    pub(crate) fn ring_inject(&mut self, reading:Reading, ticket:u64) {
+        assert!(self.pending.is_none());
+        self.pending=Some(Pending{ticket,session:reading.session,at_us:reading.at_us,
+            observed:0, record:Record::Update(Update{gap_after:None,arrival:atomfast_core::ledger::Arrival::Reading(reading,None)})});
     }
 }

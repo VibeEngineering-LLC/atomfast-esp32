@@ -288,40 +288,16 @@ impl<'a, D: Driver, S: Scanner, F: Flash> Running<'a, D, S, F> {
         *self.active
     }
     pub fn bench_history(&mut self,page:&mut Page)->Result<(), &'static str> {
-        let target=crate::gatt::Peer{address:crate::idf_f1_start::PEER,address_type:0};
-        let bound=self.active().is_some_and(|a|a.peer==Some(target) && a.selection.device==Some(target.device()));
-        self.journal.bench_history(page,bound)
+        // Forget advances the saved revision and leaves prior rows intact.
+        // The mount already checked each row against the volume and config.
+        let bound = self.active().is_some_and(|a| {
+            a.selection.device == a.peer.map(crate::gatt::Peer::device)
+                && (a.peer.is_some() || a.selection.revision > 0)
+        });
+        self.journal.bench_history(page, bound)
     }
-    pub fn bench(&mut self, now:u64, stage:&mut u8) -> Result<(), &'static str> {
-        use crate::idf_f1_start::{PEER,report};
-        use crate::discovery::Phase;
-        if *stage==0 {
-            if let Some(a)=self.active().filter(|a|a.selection.device.is_some() || a.peer.is_some()) {
-                let target=crate::gatt::Peer{address:PEER,address_type:0};
-                if a.peer!=Some(target) || a.selection.device!=Some(target.device()) {return Err("foreign binding");}
-                report(format_args!("restored binding"));
-                *stage=2;
-                return Ok(());
-            }
-            self.gateway.begin(now).map_err(|_|"scan start")?;
-            *stage=1;
-            report(format_args!("scan start"));
-        } else if *stage==1 && self.gateway.phase()==Phase::List {
-            let (epoch,list,lost)=self.gateway.candidates().ok_or("no list")?;
-            report(format_args!("scan done candidates={} lost={}",list.len(),lost));
-            if lost {return Err("incomplete scan");}
-            let mut token=None;
-            for view in list.iter() {
-                let peer=list.peer(view.token).ok_or("candidate invalid")?;
-                if peer.address==PEER {
-                    if peer.address_type!=0 || token.is_some() {return Err("ambiguous peer");}
-                    token=Some(view.token);
-                }
-            }
-            self.gateway.choose(now,epoch,token.ok_or("Plus2 absent")?).map_err(|_|"choose")?;
-            *stage=2;
-            report(format_args!("Plus2 match"));
-        }
+    pub fn bench(&mut self, _now: u64, _stage: &mut u8) -> Result<(), &'static str> {
+        crate::ring_ack::poll();
         Ok(())
     }
     pub fn source_room(&self) -> usize {
@@ -723,6 +699,20 @@ impl<D: Driver, S: Scanner, F: Flash> Running<'_, D, S, F> {
         else {
             return Err(CycleError::Route);
         };
+        let gate=self.journal.ring_gate(page).map_err(|_|CycleError::Route)?;
+        if matches!(gate, crate::cold::RingGate::Blocked) {
+            if self.measuring() {
+                self.interrupt_local(MeasureError::Space,d,statuses,page).map_err(CycleError::Measure)?;
+            }
+            let (task,_)=self.handoff(ticket).ok_or(CycleError::Route)?;
+            if !task.skip_unarchived(ticket) {return Err(CycleError::Route);}
+            #[cfg(feature="f1")]
+            if pending.observed!=0 {
+                crate::f1_observer::live::lost(crate::f1_observer::records::time(now));
+            }
+            crate::idf_f1_start::report(format_args!("SKIP ticket={ticket} reason=archive_pending"));
+            return Ok(Cycle::Diagnostic(ticket));
+        }
         if matches!(
             pending.record,
             Record::Update(Update {
@@ -736,7 +726,7 @@ impl<D: Driver, S: Scanner, F: Flash> Running<'_, D, S, F> {
         }
         #[cfg(not(feature = "f1-local"))]
         let undated = matches!(raw.timestamp, atomfast_core::raw::Timestamp::Unknown);
-        let receipt = self.measure_packet(r, ticket, route.targets, raw, d, statuses, page)?;
+        let receipt = self.measure_packet(r, ticket, route.targets, raw, d, statuses, page, &gate)?;
         // A cut after the raw root but before this closure is reconciled
         // from the durable row during the next mount.
         self.journal
@@ -871,6 +861,7 @@ fn write_packet<D: Driver, F: Flash>(
     d: &mut crate::afm_store::Descriptor,
     page: &mut Page,
     statuses: &mut Page,
+    gate: &crate::cold::RingGate,
     candidate: Option<(
         crate::afm_store::measure_store::checkpoint::Checkpoint<'_>,
         Option<&atomfast_core::measurement::Attempt>,
@@ -881,7 +872,7 @@ fn write_packet<D: Driver, F: Flash>(
     let place = journal
         .reserve_raw(targets, d, statuses, page)
         .map_err(CycleError::Reserve)?;
-    if place.displaced().is_some() {return Err(CycleError::Route);}
+    if !gate.matches(&place) {return Err(CycleError::Route);}
     let (joint, scratch) = match candidate {
         Some((candidate, attempt)) => (
             Some(crate::afm_store::measure_store::Joint {
@@ -919,3 +910,13 @@ fn write_packet<D: Driver, F: Flash>(
 
 #[path = "measure_results.rs"]
 pub(crate) mod results;
+
+#[cfg(test)]
+pub(crate) fn ring_test_write<D:Driver,F:Flash>(
+    task:&mut Task<D>,journal:&mut crate::cold::Journal<'_, F>,gate:&crate::cold::RingGate,
+    d:&mut crate::afm_store::Descriptor, p:&mut Page,m:&mut Page,
+)->Result<crate::raw_writer::Receipt,CycleError<D::Error,F::Error>>{
+    let raw=crate::registration::Raw{dictionary_revision:1,source_revision:1,source_id:1,config_revision:1,
+        timestamp:atomfast_core::raw::Timestamp::Unknown,interval_us:0,sample_flags:0,valid:true};
+    write_packet(task,journal,[crate::afm_store::status::SLOTS as u32,0,0],raw,d,p,m,gate,None)
+}

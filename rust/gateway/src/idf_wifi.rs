@@ -4,6 +4,7 @@ use crate::{
     network::{Credentials, Station},
     wifi::{Action, Recovery},
 };
+use core::sync::atomic::{AtomicBool, Ordering};
 use core::ptr::{addr_of, addr_of_mut, null};
 use esp_idf_sys as sys;
 use std::net::Ipv4Addr;
@@ -87,7 +88,30 @@ fn interface(ap: bool) -> Result<*mut sys::esp_netif_t, i32> {
         Ok(net)
     }
 }
+// The single Wi-Fi owner starts at most one association. Keep the gate
+// closed through association and DHCP, until the driver reports disconnect.
+static STA_BUSY: AtomicBool = AtomicBool::new(false);
+fn disconnect_event() {
+    STA_BUSY.store(false, Ordering::Release);
+}
+unsafe extern "C" fn disconnected(
+    _: *mut core::ffi::c_void, _: sys::esp_event_base_t, _: i32, _: *mut core::ffi::c_void,
+) {
+    disconnect_event();
+}
+
+const DHCP_WAIT: u64 = 60_000_000;
+const RETRY_DELAY: u64 = 10_000_000;
+#[derive(Clone, Copy)]
+enum Dhcp {
+    Idle,
+    Waiting(u64),
+    // A failed disconnect is retried. A successful one must produce an event.
+    Draining { failed_at: Option<u64> },
+    Portal(u64),
+}
 pub struct Wifi {
+    dhcp: Dhcp,
     station: *mut sys::esp_netif_t,
     setup: *mut sys::esp_netif_t,
     reported:[Option<Ipv4Addr>;2],
@@ -164,6 +188,12 @@ impl Wifi {
                     &mut cfg,
                 ))?;
                 check(sys::esp_wifi_set_mode(STA))?;
+                check(sys::esp_event_handler_register(
+                    sys::WIFI_EVENT,
+                    sys::wifi_event_t_WIFI_EVENT_STA_DISCONNECTED as i32,
+                    Some(disconnected),
+                    core::ptr::null_mut(),
+                ))?;
             }
             // With no saved station, keep APSTA for discovery only. Neither
             // connect nor persist a candidate returned by a survey.
@@ -173,6 +203,7 @@ impl Wifi {
                 setup,
                 reported:[None,None],
                 setup_only: !configured,
+                dhcp: Dhcp::Idle,
                 recovery: Recovery::new(now, configured),
             })
         }
@@ -183,25 +214,93 @@ impl Wifi {
         let mut mode = 0;
         // SAFETY: driver remains initialized under exclusive Wifi ownership.
         unsafe { check(sys::esp_wifi_get_mode(&mut mode))? }
-        let station = if mode == STA || mode == BOTH {
+        // Sample the event gate before querying the live driver and netif.
+        // A disconnect during this poll is confirmed on the following turn.
+        let busy = STA_BUSY.load(Ordering::Acquire);
+        // SAFETY: initialized driver and writable stack record.
+        let link = unsafe { sys::esp_wifi_sta_get_ap_info(&mut sys::wifi_ap_record_t::default()) };
+        let address = if mode == STA || mode == BOTH {
             ip(self.station)?
         } else {
             None
         };
         let ap = mode == BOTH || mode == sys::wifi_mode_t_WIFI_MODE_AP;
         let setup = if ap { ip(self.setup)? } else { None };
+        let associated = link == sys::ESP_OK;
+        let disconnected = !busy && link == sys::ESP_ERR_WIFI_NOT_CONNECT && address.is_none();
+        let mut station = address.filter(|_| associated && busy && !self.setup_only);
+        let mut drop_link = false;
+        let mut hold = false;
+        match self.dhcp {
+            Dhcp::Draining { failed_at } => {
+                // A late DHCP lease cannot authorize STA after teardown began.
+                station = None;
+                if disconnected {
+                    self.dhcp = Dhcp::Portal(now);
+                    hold = true;
+                } else if associated && failed_at.is_some_and(|t| now.saturating_sub(t) >= RETRY_DELAY) {
+                    drop_link = true;
+                }
+            }
+            Dhcp::Portal(t) if now.saturating_sub(t) < RETRY_DELAY => {
+                station = None;
+                hold = true;
+            }
+            _ if associated && station.is_none() && !self.setup_only => {
+                if let Dhcp::Waiting(start) = self.dhcp {
+                    drop_link = now.saturating_sub(start) >= DHCP_WAIT;
+                } else {
+                    self.dhcp = Dhcp::Waiting(now);
+                }
+            }
+            _ => self.dhcp = Dhcp::Idle,
+        }
+        if drop_link {
+            // Re-arm before the call: an older notification is insufficient,
+            // and the SDK is allowed to deliver the new event synchronously.
+            STA_BUSY.store(true, Ordering::Release);
+            self.dhcp = Dhcp::Draining { failed_at: None };
+            // SAFETY: the sole initialized Wi-Fi owner observed an associated STA.
+            if let Err(rc) = check(unsafe { sys::esp_wifi_disconnect() }) {
+                self.dhcp = Dhcp::Draining { failed_at: Some(now) };
+                return Err(rc);
+            }
+        }
         for (i,name,addr) in [(0,"AP",setup),(1,"STA",station)] {
             if self.reported[i]!=addr {
                 self.reported[i]=addr;
                 if let Some(ip)=addr {crate::idf_f1_start::report(format_args!("IP {name} {ip}"));}
             }
         }
-        let action = self.recovery.step(now, station.is_some(), ap);
+        let mut action = if hold && ap {
+            Action::Idle
+        } else {
+            self.recovery.step(now, station.is_some(), ap)
+        };
+        if action == Action::Connect {
+            // A skipped retry is reconsidered on the normal ten-second cadence.
+            if hold || !disconnected || scan::busy() {
+                action = Action::Idle;
+            } else if mode == BOTH {
+                let mut clients = sys::wifi_sta_list_t::default();
+                // SAFETY: APSTA mode, caller owns the complete output structure.
+                check(unsafe { sys::esp_wifi_ap_get_sta_list(&mut clients) })?;
+                if clients.num != 0 {
+                    action = Action::Idle;
+                }
+            }
+        }
         // SAFETY: AP security is installed before the initial start and
         // remains in driver RAM. No subsequent config changes are permitted.
         unsafe {
             match action {
-                Action::Connect if !self.setup_only => check(sys::esp_wifi_connect())?,
+                Action::Connect if !self.setup_only => {
+                    STA_BUSY.store(true, Ordering::Release);
+                    if let Err(rc) = check(sys::esp_wifi_connect()) {
+                        STA_BUSY.store(false, Ordering::Release);
+                        return Err(rc);
+                    }
+                }
                 Action::Connect => return Err(sys::ESP_ERR_INVALID_STATE),
                 Action::EnableAp => check(sys::esp_wifi_set_mode(BOTH))?,
                 Action::DisableAp => check(sys::esp_wifi_set_mode(STA))?,
@@ -209,11 +308,7 @@ impl Wifi {
             }
         }
         Ok(State {
-            isolated: self.setup_only && mode == BOTH && station.is_none()
-                // SAFETY: initialized driver, valid writable record. Absence
-                // of DHCP alone is not sufficient to establish isolation.
-                && unsafe {sys::esp_wifi_sta_get_ap_info(&mut sys::wifi_ap_record_t::default())}
-                   == sys::ESP_ERR_WIFI_NOT_CONNECT,
+            isolated: mode == BOTH && setup.is_some() && disconnected && action != Action::Connect,
             station,
             setup: if action == Action::DisableAp {
                 None
@@ -232,7 +327,9 @@ impl State {
         server: &mut crate::transport::Server<'_>,
         system: &mut crate::http::System,
     ) {
-        server.update_interfaces(self.station, self.setup);
+        // Drop buffered AP requests while STA is connecting, including pre-DHCP.
+        let setup = self.setup.filter(|_| self.isolated || self.station.is_some());
+        server.update_interfaces(self.station, setup);
         server.portal_mode(self.isolated);
         system.wifi_connected = self.station.is_some();
         system.setup_active = self.setup.is_some();
@@ -244,7 +341,9 @@ pub(crate) mod scan {
     use std::vec::Vec;
     use core::{ffi::c_void,ptr::null_mut,sync::atomic::{AtomicU32,Ordering}};
     use esp_idf_sys as sys;
-    // One Wi-Fi owner. This handler exists only on a boot without STA credentials.
+    // Only an isolated AP can initiate an explicit survey.
+    static BUSY: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+    pub(crate) fn busy() -> bool { BUSY.load(Ordering::Acquire) }
     static EVENT:AtomicU32=AtomicU32::new(0);
     unsafe extern "C" fn done(_: *mut c_void,_:sys::esp_event_base_t,_:i32,p:*mut c_void) {
         // SAFETY: registered only for WIFI_EVENT_SCAN_DONE. No pointer is retained.
@@ -263,14 +362,21 @@ pub(crate) mod scan {
         };
         cfg.scan_time.active.max=40;
         // SAFETY: the SDK copies the config, SSID and BSSID filters are null.
-        unsafe{sys::esp_wifi_scan_start(&cfg,false)}
+        let rc = unsafe{sys::esp_wifi_scan_start(&cfg,false)};
+        BUSY.store(rc == sys::ESP_OK, Ordering::Release);
+        rc
     }
 
-    pub(crate) fn event()->u32 { EVENT.swap(0,Ordering::AcqRel) }
+    pub(crate) fn event()->u32 {
+        let status = EVENT.swap(0,Ordering::AcqRel);
+        if status != 0 { BUSY.store(false, Ordering::Release); }
+        status
+    }
 
     pub(crate) fn stop() {
         // SAFETY: single boot owner, scan deadline expired.
         unsafe { sys::esp_wifi_scan_stop(); }
+        BUSY.store(false, Ordering::Release);
     }
 
     pub(crate) fn clear() {

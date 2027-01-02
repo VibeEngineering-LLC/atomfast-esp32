@@ -236,6 +236,7 @@ pub struct History {
     pages: u16,
     next: u16,
     skipped: u16,
+    ring_reads: u8,
     after: Option<u32>,
     block: usize,
     len: usize,
@@ -246,7 +247,9 @@ pub struct History {
 const _: () = assert!(core::mem::size_of::<History>() <= 128);
 impl History {
     #[cfg(any(test, target_os = "espidf"))]
-    pub(crate) fn pages_read(&self) -> u16 { self.next.saturating_sub(self.skipped) }
+    pub(crate) fn pages_read(&self) -> u16 {
+        if self.ring_reads!=0 { u16::from(self.ring_reads) } else { self.next.saturating_sub(self.skipped) }
+    }
     pub(crate) fn pending(&self) -> bool {
         self.reading
     }
@@ -314,6 +317,7 @@ impl History {
         self.before = before;
         self.next = 0;
         self.skipped = 0;
+        self.ring_reads = 0;
         self.len = 0;
         self.more = false;
         self.incomplete = false;
@@ -670,6 +674,49 @@ impl History {
     }
 }
 impl<F: Flash> Journal<'_, F> {
+    // A validated single-stream ring contains one raw revision per sequence.
+    // N+1 consecutive rows prove continuation. Keep the normal loss pass,
+    // prefix checks and fallback for version queries and eviction boundaries.
+    fn ring_window(&mut self, h:&mut History, groups:&mut [Group], order:&mut Order, p:&mut Page)
+        -> Result<bool,u16>
+    {
+        let last=self.ring_high;
+        if last<Self::CAP-1 || h.after.is_some() || usize::from(h.pages)!=crate::placement::PAGES {
+            return Ok(false);
+        }
+        let instance=self.instance();
+        let top=match h.before {
+            None=>last,
+            Some(k) if k.instance==instance && k.stream==1 && k.seq<=last=>k.seq.saturating_sub(1),
+            _=>return Ok(false),
+        };
+        if top.saturating_sub(last.saturating_sub(Self::CAP)) <= N as u64 {return Ok(false);}
+        let slots=atomfast_core::afm::SLOTS as u64;
+        let mut loaded=None;
+        let mut previous=None;
+        for delta in 0..=N as u64 {
+            let seq=top-delta;
+            let pos=(seq-1)%Self::CAP;
+            let id=(pos/slots) as u16;
+            if loaded!=Some(id) {
+                self.store.read_page(id,p).map_err(|_|503u16)?;
+                loaded=Some(id);
+                h.ring_reads+=1;
+            }
+            let slot=&p[64..].as_chunks::<192>().0[(pos%slots) as usize];
+            let row=raw::decode(slot).map_err(|_|503u16)?;
+            let m=row.meta;
+            if m.instance!=instance || m.stream!=1 || m.seq!=seq || m.version!=1
+               || m.boot>self.boot() || row.sample().is_none() || m.registration_order>h.high
+               || previous.is_some_and(|next|m.registration_order>=next) {
+                return Err(503);
+            }
+            previous=Some(m.registration_order);
+            h.insert(groups, order, slot)?;
+        }
+        h.next=h.pages;
+        Ok(true)
+    }
     fn history_page(
         &mut self,
         h: &mut History,
@@ -694,11 +741,11 @@ impl<F: Flash> Journal<'_, F> {
         let mut tiny = [0u8; N];
         let order = out.first_chunk_mut::<N>().unwrap_or(&mut tiny);
         if !h.reading {
-            let high = registration::read(
-                self.store.active_descriptor(p).map_err(|_| 503u16)?,
-                instance,
-            )
-            .ok_or(503u16)?;
+            let descriptor=self.store.active_descriptor(p).map_err(|_|503u16)?;
+            let high=registration::read(descriptor,instance).ok_or(503u16)?;
+            if self.ring_high>=Self::CAP-1 && registration::last(descriptor,instance,1)!=Some(self.ring_high) {
+                return Err(409);
+            }
             h.begin(
                 path,
                 self.boot(),
@@ -712,6 +759,7 @@ impl<F: Flash> Journal<'_, F> {
             h.next = h.skipped;
             groups.fill([0; SIZE]);
             *order = rank_order();
+            if self.ring_window(h,groups,order,p)? {return Ok(None);}
         } else if h.skipped != 0 && self.store.history_head.is_none() {
             return Err(409);
         } else if !active_order(order, h.len) {
@@ -895,4 +943,56 @@ fn detached_is_one_group_and_other_stream_is_intact() {
     assert_eq!(data["rows"][0]["stream"], "1");
     assert_eq!(data["detached"][0]["stream"], "2");
     assert_eq!(data["gaps"].as_array().unwrap().len(), 3);
+}
+
+#[cfg(test)]
+pub(crate) fn check_ring_pages<F:Flash>(j:&mut Journal<'_,F>,p:&mut Page,last:u64)->(History,std::vec::Vec<u8>){
+    use std::{vec,format};
+    let mut h=History::default();
+    let mut reference=History::default();
+    let mut path=std::string::String::from("/api/v1/history?kind=1&root=0&before=0");
+    for offset in [0,64] {
+        let mut run=|history:&mut History|{
+            let mut dst=vec![0;112*1024];
+            for time in 0..1000 {
+                if let Some(n)=j.history_page(history,&path,p,&mut dst,time).unwrap() {
+                    history.abandon();
+                    dst.truncate(n);
+                    return dst;
+                }
+            }
+            panic!("history timeout")
+        };
+        let actual=run(&mut h);
+        assert!((4..=5).contains(&h.pages_read()));
+        let high=core::mem::take(&mut j.ring_high);
+        let mut expected=vec![0;112*1024];
+        for time in 0..1000 {
+            if let Some(n)=j.history_page(&mut reference,&path,p,&mut expected,time).unwrap() {
+                reference.abandon();
+                expected.truncate(n);
+                break;
+            }
+        }
+        j.ring_high=high;
+        assert_eq!(usize::from(reference.pages_read()),crate::placement::PAGES);
+        assert!(actual==expected);
+        let data:serde_json::Value=serde_json::from_slice(&actual).unwrap();
+        let rows=data["rows"].as_array().unwrap();
+        assert_eq!(rows.len(),64);
+        for (i,r) in rows.iter().enumerate() {
+            assert_eq!(r["seq"].as_str().unwrap().parse::<u64>().unwrap(),last-offset-i as u64);
+        }
+        path=format!("/api/v1/history?kind=1&root={}&before={}",data["root"].as_str().unwrap(),data["next"].as_str().unwrap());
+    }
+    let mut dst=vec![0;112*1024];
+    assert_eq!(j.history_page(&mut h,&path,p,&mut dst,1200),Ok(None));
+    (h,dst)
+}
+
+#[cfg(test)]
+pub(crate) fn check_ring_stale<F:Flash>(j:&mut Journal<'_,F>, state:&mut (History,std::vec::Vec<u8>),p:&mut Page) {
+    let (h,dst)=state;
+    assert!(h.prefix!=j.prefix_generation);
+    assert_eq!(j.history_page(h,"/api/v1/history?kind=1&root=0&before=0",p,dst,1300),Err(409));
 }

@@ -76,8 +76,6 @@ impl<D: Driver, S: Scanner> Gateway<D, S> {
         }
     }
     pub fn post(&mut self, now: u64, path: &str, body: &[u8], ctx: Context) -> Reply {
-        #[cfg(feature = "f1")]
-        if path.starts_with("/api/ble/") {return Reply::error(403,"bench");}
         if !ctx.csrf_verified {
             return Reply::error(403, "csrf");
         }
@@ -258,5 +256,120 @@ impl<D: Driver, S: Scanner> Gateway<D, S> {
                 Err(e)
             }
         }
+    }
+}
+
+#[cfg(all(test, feature = "f1-local"))]
+mod portable_ble {
+    use super::*;
+    use crate::{ble::Receiver, config::Selection, gatt::Client, radio_task::{Action, Signal}};
+    use atomfast_core::decoder::{Notification, Session, SERVICE, CHARACTERISTIC};
+
+    mod flash {
+        use crate as atomfast_gateway;
+        include!("../../tests/support/flash.rs");
+    }
+
+    const PEER_A: Peer = Peer { address: [0xc2, 2, 3, 4, 5, 7], address_type: 1 };
+    struct Scan(u8);
+    impl Scanner for Scan {
+        fn configure(&mut self, epoch: u32) -> bool { epoch == 1 }
+        fn start(&mut self) -> bool { true }
+        fn stop(&mut self) -> bool { true }
+        fn next(&mut self) -> Option<Input> {
+            self.0 += 1;
+            let event = match self.0 {
+                1 => Event::Configured(true),
+                2 => Event::Started(true),
+                3 => {
+                    let mut bytes = [0; 62];
+                    bytes[..10].copy_from_slice(b"\x09\x09AtomFast");
+                    Event::Found(Packet { peer: PEER_A, rssi: -60, bytes, adv: 10, response: 0 })
+                }
+                4 => Event::Ended,
+                _ => return None,
+            };
+            Some(Input { epoch: 1, at: 2, event })
+        }
+    }
+
+    #[derive(Default)]
+    struct Radio(Option<Session>, u8);
+    impl Driver for Radio {
+        type Error = ();
+        fn start(&mut self, _: &Receiver, s: Session, peer: Peer, _: Client) -> Result<(), ()> {
+            assert_eq!(s.device, peer.device());
+            self.0 = Some(s);
+            self.1 = 0;
+            Ok(())
+        }
+        fn close(&mut self, s: Session) -> Result<bool, ()> {
+            assert_eq!(self.0, Some(s));
+            self.1 = 8;
+            Ok(true)
+        }
+        fn poll(&mut self, rx: &mut Receiver) -> Result<Signal, ()> {
+            let session = self.0.unwrap();
+            self.1 += 1;
+            if self.1 == 9 {
+                assert!(rx.disconnected(session));
+                return Ok(Signal::Released(None));
+            }
+            if self.1 == 1 {
+                assert!(rx.subscribed(session));
+                return Ok(Signal::Subscribed);
+            }
+            let at = 4 + u64::from(self.1);
+            let notification = Notification {
+                session, service: SERVICE, characteristic: CHARACTERISTIC, version: 1,
+                payload: if self.1 == 2 { &[0; 12] } else { &[0; 13] },
+            };
+            Ok(Signal::Update(rx.notify(at, notification).unwrap(), at))
+        }
+    }
+
+    #[test]
+    fn scan_confirm_reload_replace_forget() {
+        let ctx = Context { csrf_verified: true, measuring: false, records: 0 };
+        let mut chip = flash::Chip::default();
+        let mut m = Media::new(&mut chip).unwrap();
+        let mut page = [0; 4096];
+        let mut bytes = crate::wifi_record::initial();
+        let empty = Selection { revision: 0, device: None };
+        let mut gateway = Gateway::new(Task::restore(Radio::default(), empty, None).unwrap(), Scan(0));
+        assert_eq!(gateway.poll(0).unwrap(), Step::Radio(Action::Unselected));
+        let scan = "/api/ble/rescan";
+        let body = br#"{"replace":false}"#;
+        assert_eq!(gateway.post(1, scan, body, Context { csrf_verified: false, ..ctx }).status, 403);
+        assert_eq!(gateway.post(1, scan, body, ctx).status, 200);
+        assert_eq!(gateway.poll(2).unwrap(), Step::Scan(Phase::List));
+        let select = "/api/ble/select";
+        assert_eq!(gateway.post(3, select, br#"{"gen":0,"tok":1}"#, ctx).status, 409);
+        assert_eq!(gateway.post(3, select, br#"{"gen":1,"tok":1}"#, ctx).status, 200);
+        let second = Peer { address: [2, 2, 3, 4, 5, 8], address_type: 0 };
+        for (generation, peer) in [(0, PEER_A), (1, second)] {
+            if generation == 1 {
+                let manual = br#"{"addr":"020203040508","atype":0,"confirm_clear":true}"#;
+                assert_eq!(gateway.post(3, "/api/ble/manual", manual, ctx).status, 200);
+            }
+            assert!(matches!(gateway.poll(4).unwrap(), Step::Radio(Action::Started(s)) if s.device == peer.device()));
+            assert_eq!(gateway.poll(5).unwrap(), Step::Radio(Action::Subscribed));
+            let Step::Radio(Action::Persist(p)) = gateway.poll(6).unwrap() else { panic!() };
+            assert!(gateway.task.confirmed(p.ticket).is_none());
+            assert!(gateway.task.acknowledge(p.ticket));
+            assert!(gateway.task.committed_peer() == if generation == 0 { None } else { Some(PEER_A) });
+            let Step::Radio(Action::Confirm(ticket)) = gateway.poll(7).unwrap() else { panic!() };
+            gateway.confirm(ticket, generation, &mut m, &mut bytes, &mut page).unwrap();
+            let saved = settings::load(&mut m, &mut page, None).unwrap().unwrap();
+            assert!(saved.peer == Some(peer));
+            gateway = Gateway::new(Task::restore(Radio::default(), saved.selection, saved.peer).unwrap(), Scan(0));
+        }
+        assert!(matches!(gateway.poll(8).unwrap(), Step::Radio(Action::Started(s)) if s.device == second.device()));
+        assert_eq!(gateway.post(9, "/api/ble/forget", br#"{"confirm":true}"#, ctx).status, 202);
+        assert_eq!(gateway.poll(10).unwrap(), Step::Radio(Action::Released));
+        assert_eq!(gateway.poll(11).unwrap(), Step::Forget);
+        gateway.finish_forget(2, &mut m, &mut bytes, &mut page).unwrap();
+        assert!(settings::load(&mut m, &mut page, None).unwrap().unwrap().peer == None);
+        assert_eq!(gateway.poll(12).unwrap(), Step::Radio(Action::Unselected));
     }
 }

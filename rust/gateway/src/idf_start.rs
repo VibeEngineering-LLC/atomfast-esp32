@@ -148,7 +148,6 @@ pub unsafe fn restore(p: &mut atomfast_core::afm::Page) -> Result<Runtime, BootE
     // SAFETY: the boot owner just enabled the host and owns GAP exclusively.
     let mut gap = unsafe { crate::idf_scan::Gap::install() }.map_err(BootError::Gap)?;
     if let Some(saved)=peer {
-        if saved.address!=crate::idf_f1_start::PEER || saved.address_type!=0 {return Err(BootError::Binding);}
         gap.prime(saved);
     }
     crate::runtime::Owner::attach(crate::discovery::Gateway::new(radio, gap), media, active)

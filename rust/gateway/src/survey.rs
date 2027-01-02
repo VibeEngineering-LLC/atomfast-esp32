@@ -44,8 +44,8 @@ impl Survey {
     }
     fn json(&self,mut out:&mut [u8])->io::Result<usize>{
         let total=out.len();
-        write!(out,r#"{{"ok":true,"scanning":{},"generation":{},"error":{},"networks":["#,
-            self.active||self.requested,self.generation,self.error)?;
+        write!(out,r#"{{"ok":true,"scanning":{},"generation":{},"error":{},"restart_required":{},"networks":["#,
+            self.active||self.requested,self.generation,self.error,self.disabled)?;
         for (i,r) in self.rows.iter().enumerate(){
             if i!=0 {out.write_all(b",")?}
             out.write_all(br#"{"ssid":""#)?;

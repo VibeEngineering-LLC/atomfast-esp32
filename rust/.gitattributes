@@ -1,0 +1,7 @@
+web/** text eol=lf
+gateway/src/measure_form.js text eol=lf
+gateway/src/sta_versions.rs text eol=lf
+
+# Preserve stamped bytes in the stream module and the generated bundle.
+web/f1/stream.js -text -eol
+web/f1/gateway.js -text -eol

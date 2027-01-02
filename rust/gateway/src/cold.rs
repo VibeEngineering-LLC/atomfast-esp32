@@ -30,6 +30,7 @@ pub struct Journal<'a, F> {
     faults: preview::Faults,
     bench_last:Option<crate::placement::Choice>,
     bench_count:u32,
+    ring_high:u64,
     recovery:(u64,u64),
     last_append: Option<(u64, u64, atomfast_core::raw::Timestamp)>,
 }
@@ -94,7 +95,7 @@ impl<'a, F: Flash> Journal<'a, F> {
                 0
             },
             faults: Default::default(),
-            bench_last:None,bench_count:0,recovery:(mounted,preboot),
+            bench_last:None,bench_count:0,ring_high:0,recovery:(mounted,preboot),
             last_append: None,
             store,
             directory,
@@ -745,9 +746,56 @@ impl<F: Flash> Journal<'_, F> {
     }
 }
 
+pub(crate) enum RingGate {Free, Blocked, Archived(Slot)}
+impl RingGate {
+    pub(crate) fn matches(&self, place:&Reservation)->bool {
+        match (self,place.displaced(),place.choice().reason) {
+            (Self::Free,None,Reason::Free)=>true,
+            (Self::Archived(expected),Some(actual),Reason::Own)=>expected==actual,
+            _=>false,
+        }
+    }
+}
 impl<F:Flash> Journal<'_,F> {
+    // Stream 1 is a dense prefix until the first wrap. Each replacement
+    // then reuses the oldest physical position, never a cursor stored in RAM.
+    const CAP: u64 = crate::afm_store::status::SLOTS as u64;
+    fn ring_seq(high:u64, pos:u64)->Option<u64>{
+        if pos >= Self::CAP || pos >= high {return None;}
+        let age=((high-1)%Self::CAP + Self::CAP - pos)%Self::CAP;
+        high.checked_sub(age)
+    }
+    fn oldest(&mut self, page:&mut Page)->Result<Slot, &'static str>{
+        let high=self.ring_high;
+        let pos=high.saturating_sub(Self::CAP)%Self::CAP;
+        let slots=atomfast_core::afm::SLOTS as u64;
+        self.store.read_page((pos/slots) as u16,page).map_err(|_|"archive read")?;
+        let slot=page[64..].as_chunks::<192>().0[(pos%slots) as usize];
+        let row=atomfast_core::raw::decode(&slot).map_err(|_|"archive decode")?;
+        let m=row.meta;
+        if m.instance!=self.instance() || m.stream!=1 || m.version!=1 || m.boot>self.boot()
+            || m.seq!=high.saturating_sub(Self::CAP)+1 || row.sample().is_none() {
+            return Err("archive identity")
+        }
+        Ok(slot)
+    }
+    fn request_oldest(&mut self,page:&mut Page)->Result<(), &'static str>{
+        if self.ring_high>=Self::CAP-1 {
+            crate::ring_ack::request(&self.oldest(page)?);
+        }
+        Ok(())
+    }
+    pub(crate) fn ring_gate(&mut self,page:&mut Page)->Result<RingGate,&'static str>{
+        if self.ring_high<Self::CAP {return Ok(RingGate::Free);}
+        let old=self.oldest(page)?;
+        Ok(if crate::ring_ack::permit(&old) {RingGate::Archived(old)} else {RingGate::Blocked})
+    }
     pub(crate) fn bench_history(&mut self,page:&mut Page,bound:bool)->Result<(), &'static str>{
-        use crate::idf_f1_start::{report,Hex};
+        use crate::idf_f1_start::report;
+        crate::ring_ack::start(self.boot());
+        let instance=self.instance();
+        let high=registration::last(self.store.active_descriptor(page).map_err(|_|"history root")?,instance,1)
+            .ok_or("history sequence")?;
         let mut n=0u64;
         #[cfg(feature="f1-local")]
         let mut head = {
@@ -756,19 +804,22 @@ impl<F:Flash> Journal<'_,F> {
         };
         for id in 0..self.store.count() {
             self.store.read_page(id,page).map_err(|_|"history read")?;
-            for slot in &page[64..].as_chunks::<192>().0[..] {
+            for (index,slot) in page[64..].as_chunks::<192>().0.iter().enumerate() {
+                let pos=u64::from(id)*atomfast_core::afm::SLOTS as u64 + index as u64;
                 if slot[24]!=1 {continue;}
                 let row=atomfast_core::raw::decode(slot).map_err(|_|"history decode")?;
                 let m=row.meta;
                 n+=1;
-                if !bound || m.stream!=1 || m.instance!=self.instance() || m.boot>=self.boot() || m.seq!=n || row.sample().is_none() {return Err("history identity");}
+                if !bound || m.stream!=1 || m.instance!=self.instance() || m.boot>=self.boot() || Some(m.seq)!=Self::ring_seq(high,pos) || m.version!=1 || row.sample().is_none() {return Err("history identity");}
                 #[cfg(feature="f1-local")]
                 head.observe(id,n,m.version,m.registration_order);
-                report(format_args!("PRIOR boot={} seq={} order={} raw={}",m.boot,m.seq,m.registration_order,Hex(row.raw)));
+                // Keep boot UART output independent of the number of verified records.
             }
         }
+        if n!=high.min(Self::CAP) {return Err("history count");}
+        self.ring_high=high;
         #[cfg(feature="f1-local")]
-        if head.sealed == self.store.count().saturating_sub(1) {
+        if high < Self::CAP-1 && head.sealed == self.store.count().saturating_sub(1) {
             // The final page may already be full and never receive another
             // append. A zero-length verified prefix also covers a new journal.
             if let Some(id) = self.store.count().checked_sub(1) {
@@ -776,6 +827,7 @@ impl<F:Flash> Journal<'_,F> {
             }
             self.store.history_head = Some(head);
         }
+        self.request_oldest(page)?;
         report(format_args!("HISTORY count={n}"));
         Ok(())
     }
@@ -788,6 +840,11 @@ impl<F:Flash> Journal<'_,F> {
         let m=row.meta;
         if m.stream!=1 || m.instance!=self.instance() || m.boot!=self.boot() || m.seq!=seq || row.mono_us!=at || row.raw!=expected || row.sample().is_none() {return None;}
         self.bench_count=self.bench_count.checked_add(1)?;
+        self.ring_high=seq;
+        if seq>=Self::CAP-1 {
+            #[cfg(feature="f1-local")]
+            { self.store.history_head=None; }
+        }
         #[cfg(feature="f1-local")]
         if choice.reason == crate::placement::Reason::Free && self.store.settled() {
             let (count,instance,boot) = (self.store.count(),self.instance(),self.boot());
@@ -796,6 +853,8 @@ impl<F:Flash> Journal<'_,F> {
             }
         }
         report(format_args!("COMMIT ticket={ticket} boot={} seq={} order={} count={} raw={}",m.boot,m.seq,m.registration_order,self.bench_count,Hex(row.raw)));
+        // Last operation: reading the next archive candidate overwrites page.
+        self.request_oldest(page).ok()?;
         Some(())
     }
 }

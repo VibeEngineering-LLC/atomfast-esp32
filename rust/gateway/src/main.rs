@@ -143,13 +143,13 @@ mod board {
         #[cfg(feature = "f1")]
         use atomfast_gateway::f1_observer::{RING_BYTES, TX_BYTES};
         #[cfg(feature = "f1")]
-        let (admission, observer, tx) = unsafe {
+        let (mut admission, observer, tx) = unsafe {
             // SAFETY: byte arrays in dedicated PSRAM, sole boot owner before all writers.
             let ring = zero::<[u8; RING_BYTES]>(ext)?;
             let tx = zero::<[u8; TX_BYTES]>(ext)?;
             let admission =
                 atomfast_gateway::idf_f1_start::check(pair, descriptor).ok_or("F1 startup")?;
-            let observer = admission.prepare(ring).ok_or("F1 observer")?;
+            let observer = ring;
             (admission, observer, tx)
         };
         #[cfg(feature = "f1")]
@@ -166,11 +166,12 @@ mod board {
             report(format_args!("restore error {e:?}")); "restore"
         })?;
         report(format_args!("stack ready"));
+        #[cfg(not(feature = "f1"))]
         let volume = startup.installed(work.page).map_err(|_| "installation")?;
         #[cfg(feature = "f1")]
-        if !admission.current(volume) {
-            return Err("F1 registration");
-        }
+        // SAFETY: exclusive boot owner, continuous BLE entropy since restore.
+        let volume = unsafe { admission.provision(&mut startup, work.descriptor, work.page) }
+            .ok_or("F1 installation")?;
         // SAFETY: Pair contains bytes. Patch contains integers, bools and
         // repr(u8) State whose zero discriminant denotes Empty.
         #[cfg(not(feature = "f1-local"))]
@@ -225,6 +226,7 @@ mod board {
             let mut slot = std::vec::Vec::new();
             slot.try_reserve_exact(1).ok()?;
             let access = storage;
+            #[cfg(not(feature = "f1"))]
             let (ap, basic) = access.load()?;
             // SAFETY: boot-only initialization, radio stays on. All-zero
             // receive/transmit buffers and settings bytes are valid.
@@ -232,6 +234,10 @@ mod board {
                 let nonce = idf_identity::random::<16>()?;
                 let buffers = zero::<Buffers>(ext).ok()?;
                 let boot = zero::<[u8; settings::CAPACITY]>(ext).ok()?;
+                #[cfg(feature = "f1")]
+                let (ap, basic) = access.portable(matches!(
+                    owner.station(boot, page).ok()?, atomfast_gateway::wifi_record::Saved::Verified(_)
+                ))?;
                 slot.push(
                     Network::start(
                         now().ok()?,
@@ -266,6 +272,7 @@ mod board {
                     &mut owner,
                     work.descriptor,
                     work.page,
+                    work.scratch,
                     observer,
                     tx,
                     &mut |owner, page| {

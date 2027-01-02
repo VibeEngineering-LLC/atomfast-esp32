@@ -733,13 +733,18 @@ impl<'a> Directory<'a> {
             return Err(Failure::Mismatch);
         }
         let mut sending = 0usize;
+        #[cfg(feature = "f1")]
+        let lineage = crate::registration::boot_lineage(store, d, buf, statuses)?;
+        #[cfg(feature = "f1")]
+        let head = lineage.head;
+        #[cfg(not(feature = "f1"))]
         let head = crate::registration::check_lineage(store, d, buf)?;
         let sources = store.sources(d, buf)?;
         store.clocks(d, buf)?;
         store.check_wall(d, buf)?;
         store.check_losses(d, buf)?;
         store.check_events(d, statuses, buf)?;
-        store.check_measures(d, statuses, buf)?;
+        let checkpoint = store.check_measures(d, statuses, buf)?;
         let diagnostic = crate::afm_store::ingress_log::Diagnostics::read(d, store.instance())
             .ok_or(Failure::Mismatch)?;
         let mut high = (
@@ -836,6 +841,7 @@ impl<'a> Directory<'a> {
         }
         let mut expected_preboot=store.generation().checked_add(u64::from(store.staged())).ok_or(StorageError::Exhausted)?;
         let needed = (if store.staged() { 2 } else { 1 })
+            + u64::from(checkpoint)
             + u64::from(boundary.is_some())
             + u64::from(boundary.is_some() && diagnostic.open_seq != 0);
         store
@@ -845,6 +851,9 @@ impl<'a> Directory<'a> {
         if head.boot == u64::MAX {
             return Err(StorageError::Exhausted.into());
         }
+        #[cfg(feature = "f1")]
+        lineage.restore(store, d, buf, statuses)?;
+        #[cfg(not(feature = "f1"))]
         store.restore(buf)?;
         if let Some(work) = delivery {
             // Recovery converts every interrupted claim to Unknown on flash.
@@ -877,9 +886,10 @@ impl<'a> Directory<'a> {
         }
         if store.generation()!=expected_preboot {return Err(Failure::Mismatch);}
         let recovered = store.close_interrupted(d, statuses, buf)?;
-        // The F1 bench never starts an independent timed measurement.
-        // Only a completed recovery publication advances the ordinary profile.
-        if !cfg!(feature = "f1") && recovered {
+        if recovered != checkpoint {
+            return Err(Failure::Mismatch);
+        }
+        if recovered {
             expected_preboot = expected_preboot.checked_add(1).ok_or(StorageError::Exhausted)?;
         }
         if store.generation()!=expected_preboot {return Err(Failure::Mismatch);}

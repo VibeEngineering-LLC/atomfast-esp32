@@ -174,6 +174,8 @@ pub struct Store<'a, F> {
     root: Root,
     fmt: Format,
     uncertain: bool,
+    #[cfg(feature = "f1")]
+    erased_peer: bool,
     reload: bool,
     pub(crate) wall: crate::wall::Wall,
     #[cfg(feature = "f1-local")]
@@ -235,6 +237,8 @@ impl<'a, F: Flash> Store<'a, F> {
             fmt,
             root,
             uncertain: false,
+            #[cfg(feature = "f1")]
+            erased_peer: false,
             reload: false,
             wall: Default::default(),
             #[cfg(feature = "f1-local")]
@@ -266,6 +270,8 @@ impl<'a, F: Flash> Store<'a, F> {
             damaged |= banks[bank as usize].is_none();
         }
         banks.sort_unstable_by_key(|v| core::cmp::Reverse(v.map(|r| r.generation)));
+        #[cfg(feature = "f1")]
+        let erased_peer = !damaged && banks[1].is_none();
         if let Some(top) = banks[0] {
             damaged |= banks[1].map_or(top.generation > 1, |prev| {
                 top.generation - prev.generation != 1
@@ -309,6 +315,8 @@ impl<'a, F: Flash> Store<'a, F> {
                 fmt,
                 root,
                 uncertain: damaged || root.unresolved,
+                #[cfg(feature = "f1")]
+                erased_peer,
                 reload: false,
                 wall: Default::default(),
                 #[cfg(feature = "f1-local")]

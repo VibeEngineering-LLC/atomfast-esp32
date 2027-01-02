@@ -20,6 +20,9 @@ const rows=(await file.text()).trimEnd().split("\r\n").slice(1).map(s=>s.split("
 assert.equal(rows.length,65);
 assert.equal(rows.filter(r=>r[2]==="2147483650").length,1);
 assert.equal(new Set(rows.map(r=>r[2]+"."+r[4])).size,65);
-assert.ok(rows.every(r=>r[0]==="F1-history-1"&&r[12]==="unknown"&&r[15]==="0.5"&&r[16]==="4"));
+assert.ok(rows.every(r=>r[0]==="F1-history-1"&&r[15]==="0.5"&&r[16]==="4"));
+assert.equal(rows.filter(r=>r[11]===""&&r[12]==="unknown").length,63);
+assert.equal(rows.filter(r=>r[11]==="1700000000123456"&&r[12]==="browser").length,1);
+assert.equal(rows.filter(r=>r[11]==="1700000002123456"&&r[12]==="ntp").length,1);
 assert.equal(at,bytes.length);
 console.log("F1H1: "+part+" parts, two sources, 65 CSV records");
